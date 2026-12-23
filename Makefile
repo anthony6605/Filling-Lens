@@ -1,0 +1,56 @@
+# FilingLens developer commands. Run `make help` for the list.
+SHELL := /bin/bash
+COMPOSE := docker compose
+-include .env
+export
+
+.DEFAULT_GOAL := help
+.PHONY: help env up down nuke ps logs build test test-unit test-integration lint fmt migrate airflow-smoke
+
+help: ## Show this help
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-18s %s\n", $$1, $$2}'
+
+env: ## Create .env from .env.example if missing
+	@test -f .env || (cp .env.example .env && echo "created .env: fill in SEC_USER_AGENT_* and ANTHROPIC_API_KEY")
+
+up: env ## Build and start the whole stack
+	$(COMPOSE) up -d --build --wait
+	@$(COMPOSE) ps
+
+down: ## Stop the stack (keeps data volumes)
+	$(COMPOSE) down
+
+nuke: ## Stop the stack AND delete its data volumes
+	$(COMPOSE) down -v
+
+ps: ## Show service status
+	$(COMPOSE) ps
+
+logs: ## Follow logs (make logs s=api)
+	$(COMPOSE) logs -f $(s)
+
+build: ## Build images
+	$(COMPOSE) build
+
+test: ## Unit tests, plus integration tests if TEST_DATABASE_URL is reachable
+	uv run pytest
+
+test-unit: ## Unit tests only
+	uv run pytest -m "not integration"
+
+test-integration: ## Integration tests against the compose Postgres (stack must be up)
+	uv run pytest -m integration
+
+lint: ## Lint and check formatting
+	uv run ruff check .
+	uv run ruff format --check .
+
+fmt: ## Auto-fix lint and format
+	uv run ruff check --fix .
+	uv run ruff format .
+
+migrate: ## Apply DB migrations from your machine
+	uv run filinglens db migrate
+
+airflow-smoke: ## Run the healthcheck DAG once inside Airflow
+	$(COMPOSE) exec airflow-scheduler airflow dags test filinglens_healthcheck
