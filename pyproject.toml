@@ -1,0 +1,59 @@
+[project]
+name = "filinglens"
+version = "0.1.0"
+description = "An AI copilot over SEC filings for investors and equity analysts."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Direct dependencies use compatible-release ranges; exact versions are pinned in uv.lock
+# (committed). See docs/DECISIONS.md, D-001.
+dependencies = [
+    "pydantic>=2.14.4,<3",
+    "pydantic-settings>=2.16.4,<3",
+    "pyyaml>=6.0.5,<7",
+    "psycopg[binary,pool]>=3.3.11,<4",
+    "httpx>=0.29.0,<0.30",
+    "tenacity>=9.2.1,<10",
+    "boto3>=1.45.7,<2",
+    "fastapi>=0.168.4,<0.169",
+    "uvicorn[standard]>=0.58.0,<0.59",
+]
+
+[project.optional-dependencies]
+ui = ["streamlit>=1.69.0,<2"]
+
+[project.scripts]
+filinglens = "filinglens.cli:main"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8,<0.18",
+    "pytest>=9.2.0,<10",
+    "pytest-cov>=7.1.0,<8",
+    "moto[s3]>=5.2.7,<6",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/filinglens"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "app", "dags", "evals"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "S", "RUF"]
+ignore = ["S101"]  # assert is fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S108"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: needs a running Postgres (set TEST_DATABASE_URL); skipped otherwise",
+]
