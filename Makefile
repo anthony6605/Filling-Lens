@@ -5,7 +5,7 @@ COMPOSE := docker compose
 # it as makefile syntax and break on values with special characters.
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down nuke ps logs build test test-unit test-integration lint fmt migrate airflow-smoke
+.PHONY: help env up down nuke ps logs build test test-unit test-integration lint fmt migrate airflow-smoke ingest eval-retrieval eval-e2e
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-18s %s\n", $$1, $$2}'
@@ -54,3 +54,12 @@ migrate: ## Apply DB migrations from your machine
 
 airflow-smoke: ## Run the healthcheck DAG once inside Airflow
 	$(COMPOSE) exec airflow-scheduler airflow dags test filinglens_healthcheck
+
+ingest: ## List, download and process the latest 10-Ks (dev companies; calls sec.gov, no LLM)
+	uv run filinglens ingest all
+
+eval-retrieval: ## Retrieval eval (no LLM calls, free)
+	uv run python -m evals.run_evals retrieval
+
+eval-e2e: ## End-to-end eval with real Claude calls (about $0.20; refuses above $2)
+	uv run python -m evals.run_evals e2e --yes
