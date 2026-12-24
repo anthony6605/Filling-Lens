@@ -1,0 +1,60 @@
+"""Test doubles shared by unit and integration tests. Nothing here touches the network."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from types import SimpleNamespace
+
+import numpy as np
+
+
+class HashEmbedder:
+    """Deterministic bag-of-words embedder: shared words -> similar vectors."""
+
+    dim = 384
+
+    def count_tokens(self, texts):
+        return [len(t.split()) for t in texts]
+
+    def _vec(self, text):
+        v = np.zeros(self.dim)
+        for w in re.findall(r"[a-z]+", text.lower()):
+            v[int(hashlib.md5(w.encode()).hexdigest(), 16) % self.dim] += 1.0  # noqa: S324
+        n = np.linalg.norm(v)
+        return v / n if n else v
+
+    def embed_passages(self, texts):
+        return np.array([self._vec(t) for t in texts])
+
+    def embed_query(self, text):
+        return self._vec(text)
+
+
+class FakeSdk:
+    """Stands in for anthropic.Anthropic(): returns queued replies, records requests."""
+
+    def __init__(self, replies, *, input_tokens=1000, output_tokens=200, stop_reason="end_turn"):
+        self.replies = list(replies)
+        self.requests = []
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.stop_reason = stop_reason
+        self.messages = SimpleNamespace(create=self._create)
+
+    def _create(self, **params):
+        self.requests.append(params)
+        text = self.replies.pop(0)
+        return SimpleNamespace(
+            content=[
+                SimpleNamespace(type="thinking", thinking=""),
+                SimpleNamespace(type="text", text=text),
+            ],
+            usage=SimpleNamespace(
+                input_tokens=self.input_tokens,
+                output_tokens=self.output_tokens,
+                cache_creation_input_tokens=0,
+                cache_read_input_tokens=0,
+            ),
+            stop_reason=self.stop_reason,
+        )
