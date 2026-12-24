@@ -1,0 +1,11 @@
+# Watchlist and the 8-K items that trigger an email.
+watchlist: [AAPL, MSFT, NVDA]
+
+eight_k_items:
+  "1.01": Entry into a material definitive agreement
+  "2.01": Completion of acquisition or disposition of assets
+  "2.02": Results of operations and financial condition
+  "5.02": Departure or appointment of directors or officers
+
+# Also alert on new periodic reports (with their what-changed report).
+periodic_forms: [10-K, 10-Q]
