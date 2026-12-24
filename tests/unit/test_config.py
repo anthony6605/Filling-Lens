@@ -28,9 +28,14 @@ def test_empty_api_key_is_none():
     assert Settings(_env_file=None, anthropic_api_key="").anthropic_api_key is None
 
 
-def test_sec_rate_limit_capped_at_sec_maximum():
+@pytest.mark.parametrize("rate", [5.01, 6, 10, 11])
+def test_sec_rate_limit_capped_well_under_sec_maximum(rate):
     with pytest.raises(ValueError):
-        Settings(_env_file=None, sec_max_requests_per_second=11)
+        Settings(_env_file=None, sec_max_requests_per_second=rate)
+
+
+def test_sec_rate_limit_default_is_five():
+    assert Settings(_env_file=None).sec_max_requests_per_second == 5
 
 
 def test_dev_companies_list(settings):

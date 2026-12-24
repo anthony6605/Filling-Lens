@@ -27,7 +27,9 @@ class Settings(BaseSettings):
     # SEC
     sec_user_agent_name: str = ""
     sec_user_agent_email: str = ""
-    sec_max_requests_per_second: float = Field(default=5.0, gt=0, le=10)
+    # SEC allows 10/s; we never go above 5 (see edgar/ratelimit.py).
+    sec_max_requests_per_second: float = Field(default=5.0, gt=0, le=5)
+    sec_rate_limit_backend: Literal["postgres", "memory"] = "postgres"
 
     # Claude
     anthropic_api_key: SecretStr | None = None
