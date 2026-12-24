@@ -1,0 +1,159 @@
+import gzip
+from datetime import date
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg.rows import dict_row
+
+from filinglens.config import REPO_ROOT, Settings
+from filinglens.copilot.answer import answer_question
+from filinglens.copilot.retrieve import search
+from filinglens.copilot.scope import resolve_scope
+from filinglens.db.migrate import migrate
+from filinglens.llm.client import LlmClient
+from filinglens.llm.pricing import load_llm_config
+from filinglens.pipeline import ingest
+from tests.fakes import FakeSdk, HashEmbedder
+
+pytestmark = pytest.mark.integration
+FIX = Path(__file__).parents[1] / "fixtures" / "filings"
+
+
+class DictStore:
+    def __init__(self, objects):
+        self.objects = objects
+
+    def get(self, key):
+        return self.objects[key]
+
+
+def _seed(conn, acc, fy_report, html_key):
+    conn.execute(
+        "INSERT INTO silver.companies (cik, ticker, name, fiscal_year_end) VALUES"
+        " ('0000320193', 'AAPL', 'Apple Inc.', '0925') ON CONFLICT DO NOTHING"
+    )
+    conn.execute(
+        "INSERT INTO bronze.filing_manifest (accession_no, cik, form, filed_at, report_date,"
+        " primary_doc, object_key, status) VALUES (%s, '0000320193', '10-K', %s, %s,"
+        " 'aapl.htm', %s, 'downloaded')",
+        (acc, fy_report, fy_report, html_key),
+    )
+
+
+@pytest.fixture(scope="module")
+def loaded(pg_url):
+    """Real Apple 10-K fixture processed twice under two fiscal years, with a fake embedder."""
+    migrate(pg_url)
+    with gzip.open(FIX / "AAPL-10k.htm.gz") as f:
+        html = f.read()
+    store = DictStore({"k/aapl.htm": html})
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        conn.execute("TRUNCATE silver.filing_sections, bronze.filing_manifest CASCADE")
+        _seed(conn, "acc-2026", date(2026, 9, 26), "k/aapl.htm")
+        _seed(conn, "acc-2025", date(2025, 9, 27), "k/aapl.htm")
+        result = ingest.process_filings(conn, store, HashEmbedder())
+    return pg_url, store, result
+
+
+def test_process_parses_and_embeds(loaded):
+    pg_url, _, result = loaded
+    assert (result.rows_out, result.rows_rejected) == (2, 0)
+    with psycopg.connect(pg_url, row_factory=dict_row) as conn:
+        r = conn.execute(
+            "SELECT count(*) n, count(DISTINCT item) items, min(fiscal_year) lo,"
+            " max(fiscal_year) hi FROM silver.chunks"
+        ).fetchone()
+        assert r["n"] > 100 and r["items"] >= 5 and (r["lo"], r["hi"]) == (2025, 2026)
+        statuses = conn.execute("SELECT DISTINCT status FROM bronze.filing_manifest").fetchall()
+        assert statuses == [{"status": "parsed"}]
+        anchor = conn.execute(
+            "SELECT anchor FROM silver.filing_sections WHERE item='1A' LIMIT 1"
+        ).fetchone()["anchor"]
+        assert anchor
+
+
+def test_reprocess_is_idempotent(loaded):
+    pg_url, store, _ = loaded
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        before = conn.execute("SELECT count(*) n FROM silver.chunks").fetchone()["n"]
+        ingest.process_filings(conn, store, HashEmbedder(), reprocess=True)
+        after = conn.execute("SELECT count(*) n FROM silver.chunks").fetchone()["n"]
+    assert before == after
+
+
+def test_filing_without_required_items_is_rejected(loaded):
+    pg_url, _, _ = loaded
+    store = DictStore(
+        {"k/bad.htm": b"<html><body><p>Item 1. Business</p><p>Tiny.</p></body></html>"}
+    )
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        conn.execute(
+            "INSERT INTO bronze.filing_manifest (accession_no, cik, form, filed_at, report_date,"
+            " primary_doc, object_key, status) VALUES ('acc-bad', '0000320193', '10-K',"
+            " '2024-11-01', '2024-09-28', 'bad.htm', 'k/bad.htm', 'downloaded')"
+        )
+        result = ingest.process_filings(conn, store, HashEmbedder())
+        row = conn.execute(
+            "SELECT status, error FROM bronze.filing_manifest WHERE accession_no='acc-bad'"
+        ).fetchone()
+        n = conn.execute(
+            "SELECT count(*) n FROM silver.filing_sections WHERE accession_no='acc-bad'"
+        ).fetchone()["n"]
+    assert result.rows_rejected == 1
+    assert row["status"] == "failed" and "item 1A missing" in row["error"]
+    assert n == 0
+
+
+def test_search_filters_by_year_before_ranking(loaded):
+    pg_url, _, _ = loaded
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        latest = resolve_scope(conn, "Apple supply chain risks")
+        assert latest.fiscal_years == ()
+        hits = search(conn, HashEmbedder(), "supply chain suppliers components", latest)
+        assert hits and {h.fiscal_year for h in hits} == {2026}  # latest by default
+        older = resolve_scope(conn, "Apple supply chain risks in FY2025")
+        hits = search(conn, HashEmbedder(), "supply chain suppliers components", older)
+        assert {h.fiscal_year for h in hits} == {2025}
+        assert all(
+            h.sec_url.startswith("https://www.sec.gov/Archives/edgar/data/320193/") for h in hits
+        )
+
+
+def test_answer_retries_once_when_guard_fails(loaded):
+    pg_url, _, _ = loaded
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        conn.execute("TRUNCATE ops.llm_cache")
+        scope = resolve_scope(conn, "Apple supply chain")
+        first = search(conn, HashEmbedder(), "Apple supply chain", scope)[0]
+        sdk = FakeSdk(
+            [
+                "Apple sold 999,999 phones [c:1].",  # unknown id and made-up number
+                f"Apple describes supplier concentration [c:{first.chunk_id}].",
+            ]
+        )
+        settings = Settings(_env_file=None, database_url=pg_url, llm_monthly_budget_usd=5)
+        llm = LlmClient(
+            settings, load_llm_config(REPO_ROOT / "config"), sdk=sdk, database_url=pg_url
+        )
+        r = answer_question(conn, llm, HashEmbedder(), "Apple supply chain")
+        logged = conn.execute(
+            "SELECT guard_passed, route, companies FROM ops.answers WHERE answer_id=%s",
+            (r.answer_id,),
+        ).fetchone()
+    assert r.llm_calls == 2 and r.verified
+    assert "failed these checks" in sdk.requests[1]["messages"][-1]["content"]
+    assert [c.chunk_id for c in r.citations] == [first.chunk_id]
+    assert logged == {"guard_passed": True, "route": "text", "companies": ["AAPL"]}
+
+
+def test_question_without_company_makes_no_llm_call(loaded):
+    pg_url, _, _ = loaded
+    sdk = FakeSdk([])
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        settings = Settings(_env_file=None, database_url=pg_url)
+        llm = LlmClient(
+            settings, load_llm_config(REPO_ROOT / "config"), sdk=sdk, database_url=pg_url
+        )
+        r = answer_question(conn, llm, HashEmbedder(), "What are the biggest risks?")
+    assert r.route == "needs_company" and sdk.requests == []
