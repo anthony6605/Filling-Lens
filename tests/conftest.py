@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
+from dotenv import dotenv_values
 
 from filinglens.config import REPO_ROOT, Settings
 
@@ -29,7 +30,9 @@ def pg_url() -> Iterator[str]:
     Needs TEST_DATABASE_URL pointing at a reachable Postgres with pgvector; the database
     name in that URL is replaced by a random one, so nothing existing is touched.
     """
-    base = os.environ.get("TEST_DATABASE_URL")
+    base = os.environ.get("TEST_DATABASE_URL") or dotenv_values(REPO_ROOT / ".env").get(
+        "TEST_DATABASE_URL"
+    )
     if not base:
         pytest.skip("TEST_DATABASE_URL not set")
     import psycopg

@@ -1,17 +1,18 @@
 import psycopg
 import pytest
 
-from filinglens.db.migrate import MigrationError, migrate
+from filinglens.db.migrate import MigrationError, discover, migrate
 
 pytestmark = pytest.mark.integration
 
 
-def test_migrate_applies_then_is_noop(pg_url):
-    first = migrate(pg_url)
-    assert "0001_init.sql" in first
+def test_migrate_applies_all_then_is_noop(pg_url):
+    migrate(pg_url)  # other tests may already have migrated this session's database
     assert migrate(pg_url) == []
 
     with psycopg.connect(pg_url) as conn:
+        recorded = {r[0] for r in conn.execute("SELECT name FROM ops.schema_migrations")}
+        assert {m.name for m in discover()} <= recorded
         schemas = {
             r[0]
             for r in conn.execute("SELECT schema_name FROM information_schema.schemata").fetchall()

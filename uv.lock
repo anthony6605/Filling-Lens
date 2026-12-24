@@ -308,6 +308,7 @@ dev = [
     { name = "moto", extra = ["s3"] },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "python-dotenv" },
     { name = "ruff" },
 ]
 
@@ -331,6 +332,7 @@ dev = [
     { name = "moto", extras = ["s3"], specifier = ">=5.2.7,<6" },
     { name = "pytest", specifier = ">=9.2.0,<10" },
     { name = "pytest-cov", specifier = ">=7.1.0,<8" },
+    { name = "python-dotenv", specifier = ">=1.2.4,<2" },
     { name = "ruff", specifier = ">=0.17.8,<0.18" },
 ]
 

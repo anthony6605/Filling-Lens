@@ -1,8 +1,8 @@
 # FilingLens developer commands. Run `make help` for the list.
 SHELL := /bin/bash
 COMPOSE := docker compose
--include .env
-export
+# .env is read by docker compose and by the Python settings, not by make: make would parse
+# it as makefile syntax and break on values with special characters.
 
 .DEFAULT_GOAL := help
 .PHONY: help env up down nuke ps logs build test test-unit test-integration lint fmt migrate airflow-smoke
