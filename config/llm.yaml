@@ -1,27 +1,29 @@
 # Models per task, prompt versions, and prices. Every Claude call goes through
-# src/filinglens/llm/client.py, which uses this file to compute cost.
+# src/filinglens/llm/client.py, which uses this file to compute cost and check the budget.
 #
-# OWNER: confirm prices against https://www.anthropic.com/pricing before the first paid run.
-# Values below were taken from Anthropic's published model table on 2026-12-24.
+# Prices: USD per million tokens, checked against https://platform.claude.com/docs/en/about-claude/pricing
+# on 2026-12-25. Re-check when changing models.
 tasks:
   route:           {model: claude-haiku-5-5,  prompt_version: route_v1}
   extract_risks:   {model: claude-haiku-5-5,  prompt_version: extract_risks_v1}
-  explain_changes: {model: claude-sonnet-5-5, prompt_version: explain_changes_v1}
-  answer:          {model: claude-sonnet-5-5, prompt_version: answer_v1}
+  explain_changes: {model: claude-sonnet-5-6, prompt_version: explain_changes_v1}
+  answer:          {model: claude-sonnet-5-6, prompt_version: answer_v1}
   judge:           {model: claude-haiku-5-5,  prompt_version: judge_v1}
 
-# USD per million tokens (standard, non-batch).
 prices:
   claude-haiku-5-5:
-    input: 0.10
-    output: 0.50
-    # Haiku 5.5 is priced higher for prompts over 100K tokens.
-    long_context_threshold_tokens: 100000
-    long_context_input: 0.50
-    long_context_output: 2.50
-  claude-sonnet-5-5:
-    input: 2.00
-    output: 10.00
+    # Prompts up to 100,000 tokens.
+    standard:     {input: 0.10, output: 0.50, cache_write: 0.125, cache_read: 0.01}
+    # Prompts over 100,000 tokens. The prompt length counts all input tokens, cache reads and
+    # cache writes included, and the WHOLE request (output too) is billed at these prices.
+    long_context:
+      above_prompt_tokens: 100000
+      input: 0.50
+      output: 2.50
+      cache_write: 0.625
+      cache_read: 0.05
+  claude-sonnet-5-6:
+    standard:     {input: 2.00, output: 10.00, cache_write: 2.50, cache_read: 0.10}
 
-# Message Batches API discount (fraction of standard price).
-batch_discount: 0.5
+# Message Batches API: fraction of the price paid. Applies on top of either Haiku tier.
+batch_price_factor: 0.5
