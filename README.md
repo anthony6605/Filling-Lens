@@ -72,7 +72,7 @@ Ports are set in `.env`. `make help` lists all commands.
 
 Python 3.12 · uv · ruff · pytest · Airflow 3.4 · PostgreSQL 16 + pgvector · RustFS (S3 API) ·
 dbt + MetricFlow (phase 2) · sentence-transformers `bge-small-en-v1.5` (phase 1) ·
-Claude API: `claude-haiku-5-5` for routing and extraction, `claude-sonnet-5-5` for answers ·
+Claude API: `claude-haiku-5-5` for routing and extraction, `claude-sonnet-5-6` for answers ·
 FastAPI · Streamlit · GitHub Actions.
 
 ## Repository layout
@@ -114,6 +114,13 @@ docs/          DECISIONS.md, DATA_MODEL.md
   apply once and then do nothing; all six schemas and the `vector` extension exist; manifest
   status values are enforced; the financial-facts dedupe key also covers instant facts;
   384-dimension vectors insert; an edited, already-applied migration is refused.
+- LLM pricing and budget (before phase 1): both Haiku 5.5 tiers (exactly 100,000 prompt
+  tokens stays on the lower tier, 100,001 moves the whole request up), cache tokens counted in
+  the threshold, batch discount on both tiers; the budget check refuses a long-context call
+  that lower-tier prices would have allowed, and only counts this month's `ops.llm_calls`.
+- SEC rate limiter: rates above 5/s rejected; even spacing with no burst after idle time;
+  4 threads share one limit; 3 separate Postgres-backed limiters (standing in for 3
+  processes) together stay at 5/s, with at most 6 requests in any 1-second window.
 - Manually: `make up` brings every service to healthy; `/health` reports the DB; the Airflow
   healthcheck DAG runs FilingLens code in its isolated virtualenv against Postgres and RustFS.
 

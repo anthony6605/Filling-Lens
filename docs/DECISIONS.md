@@ -51,3 +51,30 @@ dbt owns `gold.*` and the `ref.company` snapshot; migrations own everything else
 cover different fiscal year ends (Sep, Jun, Jan, Dec) and a bank (JPM) whose income statement
 lacks "gross profit". The owner may change it. The 50-company list is built from a current
 source in a later phase and shown to the owner before any backfill.
+
+## D-009: Answers and change reports use `claude-sonnet-5-6` (owner, before phase 1)
+The plan named `claude-sonnet-5-5`. The owner chose `claude-sonnet-5-6` (same $2 / $10 per
+million tokens, confirmed on the pricing page on 2026-12-25). Routing, extraction and judging
+stay on `claude-haiku-5-5`.
+
+## D-010: Haiku 5.5's two price tiers (owner, before phase 1)
+Haiku 5.5 costs $0.10 / $0.50 per million input / output tokens for prompts up to 100,000
+tokens, and $0.50 / $2.50 above that. Per the pricing page: the prompt length counts uncached
+input plus cache writes plus cache reads; a prompt of exactly 100,000 is still the lower tier;
+a request over the threshold pays the higher prices for the whole request, output included;
+the 50% batch discount applies on top of either tier. `llm/pricing.py` implements this, and
+the budget check prices the worst case of the next call (full prompt + `max_tokens`) at the
+tier its prompt falls in. Cache-write and cache-read prices are in `config/llm.yaml` too.
+
+## D-011: One SEC rate limiter shared through Postgres, capped at 5 requests/second (before phase 1)
+Airflow's LocalExecutor runs tasks in parallel processes, so an in-process limiter would let
+two tasks together exceed the limit. `edgar/ratelimit.py` reserves evenly spaced slots in
+`ops.rate_limits` with one atomic `INSERT ... ON CONFLICT DO UPDATE`, using the database
+clock. Every process and container therefore shares one limit. Settings reject rates above
+5/s (the SEC allows 10). Even spacing plus sleep jitter allows at most rate + 1 = 6 requests in
+any 1-second window. Retries also go through the limiter. A memory backend exists for tests.
+
+## D-012: `make` no longer reads `.env` (before phase 1)
+`-include .env` made `make` parse `.env` as makefile syntax, which breaks on some values.
+Docker Compose and the Python settings read `.env` themselves; the test fixture reads
+`TEST_DATABASE_URL` from the environment or from `.env` via python-dotenv.
