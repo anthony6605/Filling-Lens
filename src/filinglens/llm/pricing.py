@@ -50,6 +50,8 @@ class TaskConfig(BaseModel):
 
     model: str
     prompt_version: str
+    effort: str | None = None  # low | medium | high | xhigh | max
+    max_tokens: int = Field(default=4000, gt=0)
 
 
 class LlmConfig(BaseModel):
