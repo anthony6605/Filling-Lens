@@ -1,0 +1,189 @@
+# FilingLens local stack: postgres (pgvector), rustfs, airflow (LocalExecutor), api, ui.
+# Host ports come from .env so they don't clash with other local stacks.
+
+name: filinglens
+
+x-app-env: &app-env
+  FILINGLENS_ENV: ${FILINGLENS_ENV:-dev}
+  DATABASE_URL: postgresql://${POSTGRES_USER:-filinglens}:${POSTGRES_PASSWORD:-filinglens}@postgres:5432/${POSTGRES_DB:-filinglens}
+  S3_ENDPOINT_URL: http://rustfs:9000
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-rustfsadmin}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin}
+  S3_BUCKET: ${S3_BUCKET:-filinglens}
+  S3_REGION: ${S3_REGION:-us-east-1}
+  SEC_USER_AGENT_NAME: ${SEC_USER_AGENT_NAME:-}
+  SEC_USER_AGENT_EMAIL: ${SEC_USER_AGENT_EMAIL:-}
+  SEC_MAX_REQUESTS_PER_SECOND: ${SEC_MAX_REQUESTS_PER_SECOND:-5}
+  SEC_RATE_LIMIT_BACKEND: ${SEC_RATE_LIMIT_BACKEND:-postgres}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  LLM_MONTHLY_BUDGET_USD: ${LLM_MONTHLY_BUDGET_USD:-10}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:-}
+  ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
+
+# Each image is built by exactly one service (init / airflow-init); the others reuse it.
+x-app-build: &app-build
+  context: .
+  dockerfile: docker/app.Dockerfile
+
+x-airflow-build: &airflow-build
+  context: .
+  dockerfile: docker/airflow.Dockerfile
+
+x-app: &app
+  image: filinglens-app:dev
+  pull_policy: never
+  environment: *app-env
+
+x-airflow: &airflow
+  image: filinglens-airflow:dev
+  pull_policy: never
+  environment:
+    <<: *app-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${AIRFLOW_DB_PASSWORD:-airflow}@postgres:5432/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-change-me-local-only}
+    AIRFLOW__API_AUTH__JWT_ISSUER: filinglens
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: ${AIRFLOW_ALL_ADMINS:-true}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+  volumes:
+    - ./dags:/opt/airflow/dags:ro
+    - airflow-logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+    airflow-init:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-filinglens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-filinglens}
+      POSTGRES_DB: ${POSTGRES_DB:-filinglens}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:-airflow}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5434}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rustfs:
+    image: rustfs/rustfs:1.1.0
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin}
+    ports:
+      - "${RUSTFS_HOST_PORT:-9020}:9000"
+      - "${RUSTFS_CONSOLE_HOST_PORT:-9021}:9001"
+    volumes:
+      - rustfsdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  # One-shot: apply FilingLens migrations and create the bucket.
+  init:
+    <<: *app
+    build: *app-build
+    command: ["filinglens", "init"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+
+  airflow-init:
+    <<: *airflow
+    build: *airflow-build
+    command: ["airflow", "db", "migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-apiserver:
+    <<: *airflow
+    command: ["airflow", "api-server"]
+    ports:
+      - "${AIRFLOW_HOST_PORT:-8082}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow
+    command: ["airflow", "scheduler"]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: ["airflow", "dag-processor"]
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  api:
+    <<: *app
+    command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8020"]
+    ports:
+      - "${API_HOST_PORT:-8020}:8020"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8020/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  ui:
+    <<: *app
+    command: ["streamlit", "run", "app/dashboard.py", "--server.port", "8502", "--server.address", "0.0.0.0", "--server.headless", "true"]
+    ports:
+      - "${UI_HOST_PORT:-8502}:8502"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  rustfsdata:
+  airflow-logs:

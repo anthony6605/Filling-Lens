@@ -1,0 +1,15 @@
+# 10 companies for development. Tickers only; CIKs are resolved from
+# https://www.sec.gov/files/company_tickers.json at run time.
+# Chosen to cover different fiscal year ends (AAPL: late Sep, MSFT: Jun, NVDA/WMT: late Jan)
+# and different sectors. The owner can change this list.
+tickers:
+  - AAPL   # Apple: FY ends late September
+  - MSFT   # Microsoft: FY ends June 30
+  - NVDA   # NVIDIA: FY ends late January
+  - AMZN   # Amazon: calendar year
+  - GOOGL  # Alphabet: calendar year
+  - META   # Meta Platforms: calendar year
+  - JPM    # JPMorgan Chase: bank (different income statement)
+  - JNJ    # Johnson & Johnson: healthcare
+  - XOM    # Exxon Mobil: energy
+  - WMT    # Walmart: FY ends late January
