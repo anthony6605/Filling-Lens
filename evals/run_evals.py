@@ -3,6 +3,7 @@
     uv run python -m evals.run_evals retrieval      # free: local embeddings + SQL only
     uv run python -m evals.run_evals router --yes   # Haiku routing calls only (about $0.01)
     uv run python -m evals.run_evals e2e --yes      # full answers (prints a cost estimate)
+    uv run python -m evals.run_evals changes        # free: reads the stored change detection
 
 retrieval (decoupled, like Uber's QueryGPT evals): each step gets the correct inputs.
   - scope_ok:  rule-based company detection finds the expected ticker (text questions)
@@ -14,6 +15,9 @@ router: route, tickers and metrics chosen by the LLM router, per question.
 e2e: the full /ask flow. Text: guard pass, key facts, citations. Numbers: the expected value
 appears in the answer and the answer passed the guard. Out of scope: declined without an
 answer call. Plus cost and latency.
+changes (decoupled, free): for each known new risk factor (verified by text search: in the new
+Item 1A, absent from the previous one), did the detector label a risk containing its key
+words `new`, and does the published what-changed report cite it?
 
 Reports go to evals/reports/<date>-<mode>.md; `--save-baseline` writes evals/baseline.json.
 """
@@ -44,6 +48,9 @@ EST_COST = {"text": 0.03, "both": 0.04, "numbers": 0.02, "out_of_scope": 0.001} 
 EST_ROUTE_COST = 0.001
 MAX_RUN_COST = 2.0  # ask the owner before anything bigger (build plan rule 3)
 REL_TOL = Decimal("0.005")
+
+
+ASK_TYPES = ("text", "numbers", "both", "out_of_scope")  # questions sent to /ask
 
 
 def load_questions(*kinds: str) -> list[dict[str, Any]]:
@@ -129,7 +136,7 @@ def run_router() -> dict[str, Any]:
 
     llm, rows = LlmClient(), []
     with connect(autocommit=True) as conn:
-        for q in load_questions():
+        for q in load_questions(*ASK_TYPES):
             plan = route_question(conn, llm, q["question"])
             want_metrics = {e["metric"] for e in q.get("expect", [])}
             tickers = [c.ticker for c in plan.companies]
@@ -148,7 +155,9 @@ def run_router() -> dict[str, Any]:
                 }
             )
     n = len(rows)
-    with_metrics = [r for r, q in zip(rows, load_questions(), strict=True) if q.get("expect")]
+    with_metrics = [
+        r for r, q in zip(rows, load_questions(*ASK_TYPES), strict=True) if q.get("expect")
+    ]
     summary = {
         "questions": n,
         "route_accuracy": sum(r["route_ok"] for r in rows) / n,
@@ -167,7 +176,7 @@ def run_e2e() -> dict[str, Any]:
 
     embedder, llm, rows = get_embedder(), LlmClient(), []
     with connect(autocommit=True) as conn:
-        for q in load_questions():
+        for q in load_questions(*ASK_TYPES):
             r = answer_question(conn, llm, embedder, q["question"])
             kind = q["type"]
             row: dict[str, Any] = {
@@ -224,6 +233,65 @@ def run_e2e() -> dict[str, Any]:
     return {"mode": "e2e", "summary": summary, "rows": rows}
 
 
+# ----------------------------------------------------------------------------- changes
+_NEW_RISKS_SQL = """
+SELECT cur.title, cur.summary
+FROM silver.risk_changes rc JOIN silver.risk_factors cur ON cur.risk_id = rc.risk_id
+WHERE rc.accession_no = %s AND rc.change_type = 'new'
+"""
+
+
+def _has_words(text: str, words: list[str]) -> bool:
+    t = text.lower().replace("\u2019", "'")
+    return all(w.lower() in t for w in words)
+
+
+def run_changes() -> dict[str, Any]:
+    rows = []
+    with connect() as conn:
+        companies = conn.execute("SELECT count(DISTINCT ticker) n FROM silver.filing_changes")
+        n_companies = companies.fetchone()["n"]
+        latest_reports = conn.execute(
+            "SELECT count(*) n FROM silver.filing_changes fc JOIN silver.change_reports cr"
+            " USING (accession_no) WHERE fc.fiscal_year = (SELECT max(f2.fiscal_year)"
+            " FROM silver.filing_changes f2 WHERE f2.ticker = fc.ticker)"
+        ).fetchone()["n"]
+        for q in load_questions("changes"):
+            fc = conn.execute(
+                "SELECT accession_no, prior_fiscal_year FROM silver.filing_changes"
+                " WHERE ticker = %s AND fiscal_year = %s",
+                (q["ticker"], q["fiscal_year"]),
+            ).fetchone()
+            row = {"id": q["id"], "ticker": q["ticker"], "fiscal_year": q["fiscal_year"],
+                   "compared": fc is not None, "detected": False, "in_report": False}  # fmt: skip
+            if fc:
+                row["compared"] = fc["prior_fiscal_year"] == q["prior_fiscal_year"]
+                new = conn.execute(_NEW_RISKS_SQL, (fc["accession_no"],)).fetchall()
+                row["detected"] = any(
+                    _has_words(f"{r['title']} {r['summary']}", q["new_risk"]) for r in new
+                )
+                rep = conn.execute(
+                    "SELECT report, citations FROM silver.change_reports WHERE accession_no = %s",
+                    (fc["accession_no"],),
+                ).fetchone()
+                if rep:
+                    cited = [c for c in rep["citations"].values()
+                             if c.get("kind") == "risk" and c.get("change") == "new"]  # fmt: skip
+                    titles = " | ".join(c.get("title") or "" for c in cited)
+                    row["in_report"] = any(
+                        _has_words(t, q["new_risk"]) for t in titles.split(" | ")
+                    ) or _has_words(rep["report"], q["new_risk"])
+            rows.append(row)
+    n = len(rows) or 1
+    summary = {
+        "questions": len(rows),
+        "new_risk_detected": sum(r["detected"] for r in rows) / n,
+        "new_risk_in_report": sum(r["in_report"] for r in rows) / n,
+        "latest_10k_reports": f"{latest_reports}/{n_companies}",
+    }
+    return {"mode": "changes", "summary": summary, "rows": rows}
+
+
 # ----------------------------------------------------------------------------- reports
 def _table(rows: list[dict[str, Any]]) -> list[str]:
     keys = list(dict.fromkeys(k for r in rows for k in r if k not in ("question", "guard_errors")))
@@ -257,12 +325,12 @@ def write_report(result: dict[str, Any]) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="run_evals")
-    p.add_argument("mode", choices=["retrieval", "router", "e2e"])
+    p.add_argument("mode", choices=["retrieval", "router", "e2e", "changes"])
     p.add_argument("--yes", action="store_true", help="confirm the run's LLM cost")
     p.add_argument("--save-baseline", action="store_true")
     args = p.parse_args(argv)
     if args.mode in ("router", "e2e"):
-        qs = load_questions()
+        qs = load_questions(*ASK_TYPES)
         est = len(qs) * EST_ROUTE_COST
         if args.mode == "e2e":
             est += sum(EST_COST[q["type"]] for q in qs) * 2  # x2: a retry per question at most
@@ -274,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
             print("re-run with --yes to spend it")
             return 1
         result = run_router() if args.mode == "router" else run_e2e()
+    elif args.mode == "changes":
+        result = run_changes()
     else:
         result = run_retrieval()
     print(json.dumps(result["summary"], indent=2))
