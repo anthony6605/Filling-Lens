@@ -6,13 +6,12 @@ A 10-K is often 100+ pages, and finding what changed since last year takes hours
 ingests 10-K, 10-Q and 8-K filings for large US companies straight from SEC EDGAR. It answers
 questions with cited sources, writes "what changed" reports, and sends alerts.
 
-> **Status: phase 3 (what changed and the quality gate).** The last three 10-Ks of each of 10
-> companies are searchable, with their risk factors extracted by Claude, and every 10-K has a
-> "what changed" comparison with the year before: new, removed and reworded risk factors,
-> changed paragraphs and big moves in the numbers, explained in a cited report. Nothing reaches
-> users without passing Write-Audit-Publish. `POST /ask` routes each question to numbers (SQL),
-> text (filing excerpts) or both, and checks every number in the answer against its source.
-> See [Roadmap](#roadmap).
+> **Status: phase 4 (product).** The last three 10-Ks of each of 10 companies are searchable,
+> with their risk factors extracted by Claude and a "what changed" comparison with the year
+> before, explained in a cited report. A Streamlit dashboard (Ask, Company, What changed) and
+> a full API serve it, email alerts go out for watchlist 8-Ks and new 10-K/10-Qs, and users
+> can rate answers. Nothing reaches users without passing Write-Audit-Publish, and every
+> number comes from SQL. See [Roadmap](#roadmap).
 
 ## Core design rules
 
@@ -67,7 +66,11 @@ make xbrl         # XBRL company facts: about 11 SEC requests, no LLM cost
 make changes      # compare each 10-K with the previous one (free), reports for the latest
                   # 10-Ks (Sonnet, about $0.04 each)
 make wap          # dbt: build + test in audit, publish gold/ref only if every test passes
+make alerts-test  # print a [TEST] alert for the newest real watchlist 8-K (no LLM, no email
+                  # unless SMTP_* is set in .env)
 ```
+
+Then open the dashboard at http://localhost:8502.
 
 Ask a question (needs `ANTHROPIC_API_KEY` in `.env`; about $0.011 per new answer, repeats are
 served from the LLM cache for free):
@@ -84,7 +87,8 @@ citations: `f:...` for numbers (with a link to the filing) and `c:...` for filin
 
 In Airflow, assets chain the DAGs: `edgar_poll` (hourly) → `filings_download` →
 `filings_process` (stage → extract_risks → audit_publish) → `filing_changes` (detect → explain)
-→ `dbt_wap`; `xbrl_refresh` (daily) reloads the facts and also triggers `dbt_wap`.
+→ `dbt_wap`; `xbrl_refresh` (daily) reloads the facts and also triggers `dbt_wap`; `alerts`
+(every 30 minutes) emails watchlist filings.
 
 | Service | URL |
 |---|---|
@@ -109,6 +113,7 @@ FastAPI · Streamlit · GitHub Actions.
 config/        company lists, LLM models/prices, alert rules
 src/filinglens/
   edgar/ storage/ parse/ embed/ llm/ extract/ changes/ copilot/ alerts/
+  product/     read queries behind the API, and the dashboard's API client
   db/          migrations (numbered .sql) and connection helpers
 dags/          Airflow DAGs
 transform/     dbt project: seeds (concept map), snapshots (ref.company), models (gold), tests
@@ -127,8 +132,8 @@ docs/          DECISIONS.md, DATA_MODEL.md
 | 1 | Thin slice: latest 10-K for 10 companies → sections → embeddings → cited text answers | **done** |
 | 2 | XBRL numbers, company model (SCD2), dbt gold, semantic layer, router, number guard | **done** |
 | 3 | 3 years of 10-Ks, risk extraction, change detector, Write-Audit-Publish | **done** |
-| 4 | Dashboard, alerts, full API, feedback | next |
-| 5 | 40+ evals, CI eval gate, 50 companies, cost and latency report | |
+| 4 | Dashboard, alerts, full API, feedback | **done** |
+| 5 | 40+ evals, CI eval gate, 50 companies, cost and latency report | next |
 | 6 | Optional: Terraform on AWS | |
 
 ## Phase 0: what was tested
@@ -421,3 +426,104 @@ Claude spend in phase 3: $0.544 (extraction $0.153, reports $0.391); total so fa
 - The end-to-end Ask evals were not re-run (retrieval is unchanged and the copilot code only
   gained the generalized guard, which is unit-tested); they are re-run in phase 5.
 - 10-Qs are listed but not downloaded (phase 5). Amendments (10-K/A) are listed, not compared.
+
+## Phase 4: how it works
+
+1. **API** (http://localhost:8020/docs). Fixed, parameterized SQL over published data only
+   (`filinglens.product.queries`); only `POST /ask` calls Claude.
+
+   | Endpoint | Returns |
+   |---|---|
+   | `GET /companies` | every company: latest annual numbers, risk counts, latest compared 10-K, newest filing date per form, alerts in the last 30 days |
+   | `GET /companies/{ticker}/financials?period=annual\|quarterly` | revenue, profits, margins (percent), growth, margin changes (points), each value with its XBRL concept and source filing |
+   | `GET /companies/{ticker}/risks?fiscal_year=` | the risk factors of one 10-K (default: latest), by category, each new / rewritten / unchanged with links to its evidence; risks removed since the prior 10-K |
+   | `GET /changes` | 10-Ks with a what-changed comparison, newest first |
+   | `GET /filings/{accession}/changes` | sections, risk changes, number moves and the cited report for one 10-K |
+   | `GET /alerts` | alerts already sent |
+   | `POST /ask` | cited answer (phases 1-2) |
+   | `POST /feedback` | thumbs up/down and a comment on an answer (`ops.feedback`) |
+
+2. **Dashboard** (http://localhost:8502). It reads everything through the API (D-036).
+   - **Ask**: a question box (with optional companies), the answer with clickable citations
+     (filing sections and SEC filings), "verified" or "unverified" from the guard, the SQL
+     numbers given to the model, the route and cost, and thumbs up/down.
+   - **Company**: latest revenue and margins with their year-over-year changes, risk count;
+     revenue and net income, and margins, over every loaded fiscal year (10 by default, with a
+     table view);
+     risk factors by category for any loaded 10-K, the list with its change status, and the
+     risks removed since the prior 10-K; recent alerts.
+   - **What changed**: every compared 10-K with its counts, then for the chosen one: the cited
+     report (each citation links to the section on sec.gov), new / removed / rewritten risk
+     factors, number moves and paragraph counts by section.
+3. **Alerts** (`config/alerts.yaml`, the `alerts` DAG every 30 minutes, `make alerts`):
+   - an 8-K from a watchlist company with item 1.01, 2.01, 2.02 or 5.02 (8-K/A included);
+   - a new 10-K or 10-Q from a watchlist company. A 10-K's alert includes its what-changed
+     report (counts, new risk titles, number moves, the report and its sources), waiting up to
+     24 hours for it.
+   - Only filings filed in the last 3 days alert (no flood on the first run or a backfill),
+     never twice for the same filing (`ops.alerts`), and a failed send is retried up to 3
+     times (D-038). No LLM is involved.
+   - Emails go through SMTP when `SMTP_HOST` is set (STARTTLS on 587, TLS on 465), and are
+     printed to the log otherwise. `make alerts-test` sends the newest real watchlist 8-K,
+     marked `[TEST]`, without recording it.
+4. **dbt**: new gold model `mart_company_snapshot` (one row per company), built and tested in
+   `audit` like the others (62 nodes now).
+
+## Phase 4: what was tested
+
+**Tested**
+- 270 tests in total (unit + integration), all passing; ruff clean.
+- Unit:
+  - alerts: config loading and validation, 8-K and 10-K/10-Q email text (amendments, report
+    sources limited to the ones cited), the log sender, the SMTP sender (STARTTLS and login,
+    against a fake server), and the missing-settings errors;
+  - API: 404 for unknown tickers, years and filings, 422 for bad parameters, list limits,
+    feedback (201, 404 for an unknown answer, 422 for a rating other than +1/-1);
+  - dashboard helpers: citation links, number formatting, API errors;
+  - **the dashboard, run headless** (`streamlit.testing`) against API responses recorded from
+    the dev database: the Company tab (numbers, risk table and its filter, a bank with no
+    gross margin, an API error shown instead of a crash), the What changed tab (every
+    citation linked, all 20 comparisons including one without a report), and Ask (the
+    answer, its links and cost, thumbs up sent to `/feedback`, an empty question not sent).
+- Integration, on a throwaway database:
+  - alerts: of 7 seeded filings, exactly the 3 that qualify alert (a watched 8-K item, a
+    10-Q, a predecessor CIK's 8-K/A under its successor's ticker); a non-watched item, a
+    non-watchlist company and an old filing don't; a new 10-K waits for its report, then goes
+    out without it after 24 hours; a second run sends nothing; a dry run writes nothing;
+    failed sends are retried and stop at 3 attempts; test alerts are not recorded;
+  - every read endpoint and feedback, on Microsoft's real XBRL facts plus a seeded 10-K
+    comparison, published through dbt Write-Audit-Publish (including the new mart).
+- On the real data (10 dev companies):
+  - **the three dashboard tabs work**: rendered headless for every company and all 20
+    comparisons with no errors, then screenshotted in Chrome (light and dark), from a local
+    run and from the compose `ui` container;
+  - **Ask from the dashboard**: "What does Apple say about supply-chain risk in its latest
+    10-K?" gave a verified answer citing Apple's FY2026 Item 1A, 2 Claude calls, $0.015,
+    6.1 s; the thumbs up landed in `ops.feedback`;
+  - **a test 8-K alert prints correctly**: `filinglens alerts test` printed NVIDIA's 8-K of
+    2026-12-09 (item 5.02) with links to the filing, and inside the Airflow container
+    Microsoft's 8-K of 2026-11-05 (5.02); Microsoft's newer 8-K (item 5.07 only) was rightly
+    skipped. A 10-K alert rendered from Apple's real report reads correctly;
+  - the real alert run (`filinglens alerts run --dry-run`, then the `alerts` DAG) on
+    2026-12-25: nothing due (the newest watchlist 8-K is 10 days old), so nothing was sent;
+  - dbt Write-Audit-Publish: 62/62 nodes passed, 8 relations published.
+- Airflow 3.4.1 (rebuilt images): all 8 DAGs import without errors, and `airflow dags test
+  alerts` succeeded (nothing due; logged in `ops.pipeline_runs`).
+
+Claude spend in phase 4: $0.015 (the one dashboard question); total so far $1.11, from
+`ops.llm_calls`.
+
+**Not tested yet, and known limits**
+- No real email was sent: `SMTP_*` is empty in `.env`, so alerts are printed. The SMTP path is
+  tested against a fake server only. To send for real, set `SMTP_HOST`, `SMTP_USER`,
+  `SMTP_PASSWORD` (for Gmail, an app password), `ALERT_EMAIL_FROM` and `ALERT_EMAIL_TO`.
+- No real alert has fired yet: no watchlist company filed a qualifying 8-K or report in the
+  last 3 days. The scheduled DAG will send the next one.
+- 8-K alerts carry only the item codes; the 8-K text is not downloaded or summarized.
+- The dashboard has no login (accounts are a non-goal) and shows every company to anyone who
+  can reach port 8502.
+- Ask still doesn't use the change data ("what changed in Apple's 10-K?" is answered from the
+  text, not the report), and `risk_count` / `new_risk_count` questions are not routed to the
+  numbers route yet: moved to phase 5 with the eval work.
+- Charts use one light palette (validated for colorblind readers); Streamlit's dark theme
+  keeps the same colors.

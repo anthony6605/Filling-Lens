@@ -9,7 +9,7 @@ One PostgreSQL 16 database with pgvector. Schemas:
 | `audit` | pipeline / dbt | Write-Audit-Publish staging: `filing_sections`, `chunks`, `risk_extractions`, `risk_factors`, `change_reports` (pipeline), and every dbt model while it is built and tested |
 | `gold` | dbt | `fct_financials`, `fct_financials_annual`, `metricflow_time_spine` (phase 2); `fct_risk_profile`, `mart_filing_changes` (phase 3); `mart_company_snapshot` (phase 4) |
 | `ref` | dbt / pipeline | `company_snapshot` + `company` view (SCD2, dbt), `concept_map` (dbt seed), `fiscal_calendar` (pipeline) |
-| `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `pipeline_runs`, `rate_limits`, `schema_migrations` |
+| `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `alerts` (phase 4), `pipeline_runs`, `rate_limits`, `schema_migrations` |
 
 Raw files live in object storage, not in Postgres:
 - `bronze/filings/<cik>/<accession>/<primary_document>`
@@ -30,6 +30,9 @@ Raw files live in object storage, not in Postgres:
 | `gold.fct_financials` | (`cik`, `fiscal_year`, `fiscal_period`) | tested unique by dbt |
 | `gold.fct_risk_profile` | (`ticker`, `fiscal_year`) | one row per published 10-K |
 | `gold.mart_filing_changes` | `accession_no` | one row per compared 10-K |
+| `gold.mart_company_snapshot` | `ticker` | one row per company (current CIK), tested unique |
+| `ops.alerts` | `accession_no` | UNIQUE: never two alerts for one filing |
+| `ops.feedback` | `feedback_id` | many per answer; `answer_id` must exist in `ops.answers` |
 
 ## Fiscal periods (phase 2)
 
@@ -79,6 +82,17 @@ For each published 10-K and the company's previous one (`silver.filing_changes`)
 `gold.mart_filing_changes` joins them per filing; `gold.fct_risk_profile` counts risk factors
 per company and year by category, with new/removed/rewritten counts. The semantic layer adds
 `risk_count`, `new_risk_count` and `removed_risk_count` (`transform/models/marts/changes.yml`).
+
+## Product (phase 4)
+
+- `gold.mart_company_snapshot`: per company, the latest fiscal year with numbers (revenue,
+  net income, margins, revenue growth), the latest risk profile (count, new, removed) and the
+  latest 10-K with a what-changed comparison. `GET /companies` adds the newest filing date per
+  form and the alerts of the last 30 days live (D-037).
+- `ops.alerts`: one row per filing that triggered an alert: `kind` (`8-K` or `periodic`), the
+  matched 8-K `items`, the email `subject` and `body` as sent, `recipients`, `channel`
+  (`smtp` or `log`), `status` (`pending` → `sent`, or `failed` with `error` and `attempts`).
+- `ops.feedback`: thumbs up/down (`rating` +1/-1) and an optional comment per `/ask` answer.
 
 ## Companies and CIKs
 
