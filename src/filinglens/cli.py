@@ -64,6 +64,34 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_xbrl_refresh(_: argparse.Namespace) -> int:
+    from filinglens.db.connection import connect
+    from filinglens.edgar.client import EdgarClient
+    from filinglens.pipeline.ingest import record_run
+    from filinglens.pipeline.xbrl import refresh_xbrl
+
+    with connect(autocommit=True) as conn:
+        result = refresh_xbrl(conn, EdgarClient())
+        record_run(conn, "cli", "xbrl_refresh", None, result)
+    print(f"xbrl: raw={result.rows_in} loaded={result.rows_out} failed={result.rows_rejected}")
+    return 1 if result.rows_rejected else 0
+
+
+def _cmd_dbt(args: argparse.Namespace) -> int:
+    from filinglens.transform import run_dbt
+
+    return 0 if run_dbt(args.dbt_args) else 1
+
+
+def _cmd_mf(args: argparse.Namespace) -> int:
+    from filinglens.transform import run_mf
+
+    proc = run_mf(args.mf_args)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return proc.returncode
+
+
 def _cmd_config_show(_: argparse.Namespace) -> int:
     settings = get_settings()
     out = settings.safe_dump()
@@ -93,6 +121,19 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("step", choices=["list", "download", "process", "all"])
     ingest.add_argument("--reprocess", action="store_true", help="redo parsed filings")
     ingest.set_defaults(func=_cmd_ingest)
+
+    xbrl = sub.add_parser("xbrl").add_subparsers(dest="xbrl_command", required=True)
+    xbrl.add_parser(
+        "refresh", help="download company facts and reload silver.financial_facts"
+    ).set_defaults(func=_cmd_xbrl_refresh)
+
+    dbt = sub.add_parser("dbt", help="run dbt in transform/ (e.g. filinglens dbt build)")
+    dbt.add_argument("dbt_args", nargs=argparse.REMAINDER)
+    dbt.set_defaults(func=_cmd_dbt)
+
+    mf = sub.add_parser("mf", help="run MetricFlow (e.g. filinglens mf validate-configs)")
+    mf.add_argument("mf_args", nargs=argparse.REMAINDER)
+    mf.set_defaults(func=_cmd_mf)
 
     config = sub.add_parser("config").add_subparsers(dest="config_command", required=True)
     config.add_parser("show", help="print settings (secrets masked)").set_defaults(

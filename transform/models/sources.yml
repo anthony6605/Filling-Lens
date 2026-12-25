@@ -1,0 +1,16 @@
+sources:
+  - name: silver
+    description: Tables loaded by the Python pipeline (filinglens.pipeline).
+    schema: silver
+    tables:
+      - name: companies
+        description: One row per filer CIK; predecessors map to their successor's ticker.
+      - name: financial_facts
+        description: >
+          Deduplicated XBRL facts, labelled with fiscal_year and fiscal_period from the
+          company's own fiscal calendar (filinglens.pipeline.xbrl).
+  - name: ref
+    schema: ref
+    tables:
+      - name: fiscal_calendar
+        description: Fiscal periods each company reported (FY, Q1-Q3), built from its 10-K/10-Q facts.

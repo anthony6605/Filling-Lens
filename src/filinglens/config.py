@@ -23,6 +23,7 @@ class Settings(BaseSettings):
 
     filinglens_env: Literal["dev", "full"] = "dev"
     config_dir: Path = REPO_ROOT / "config"
+    transform_dir: Path = REPO_ROOT / "transform"  # the dbt project
 
     # SEC
     sec_user_agent_name: str = ""
