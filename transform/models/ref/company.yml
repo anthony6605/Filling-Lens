@@ -1,5 +1,9 @@
 models:
   - name: company
+    data_tests:
+      - max_shrink:
+          arguments:
+            published_schema: ref
     description: >
       Company history (SCD Type 2). Companies rename and change tickers; each change closes
       the old row (valid_to) and opens a new one. Filter on is_current for today's view.
