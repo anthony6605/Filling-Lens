@@ -10,6 +10,8 @@ from filinglens.llm.client import LlmClient
 from filinglens.llm.pricing import load_llm_config
 from tests.fakes import FakeSdk
 
+ANSWER_PROMPT = load_llm_config().tasks["answer"].prompt_version
+
 pytestmark = pytest.mark.integration
 CFG = load_llm_config(REPO_ROOT / "config")
 MSG = [{"role": "user", "content": "hello"}]
@@ -48,7 +50,7 @@ def test_call_logs_cost_and_uses_task_config(db):
     expected = (Decimal(3000) * 2 + Decimal(500) * 10) / 1_000_000
     assert r.cost_usd == expected
     assert rows(db) == [
-        ("answer", "claude-sonnet-5-6", "answer_v1", 3000, 500, expected, "ok", False)
+        ("answer", "claude-sonnet-5-6", ANSWER_PROMPT, 3000, 500, expected, "ok", False)
     ]
 
 

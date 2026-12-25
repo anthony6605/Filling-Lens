@@ -14,7 +14,7 @@ from filinglens.db.migrate import migrate
 from filinglens.llm.client import LlmClient
 from filinglens.llm.pricing import load_llm_config
 from filinglens.pipeline import ingest
-from tests.fakes import FakeSdk, HashEmbedder
+from tests.fakes import FakeSdk, HashEmbedder, route_reply
 
 pytestmark = pytest.mark.integration
 FIX = Path(__file__).parents[1] / "fixtures" / "filings"
@@ -128,6 +128,7 @@ def test_answer_retries_once_when_guard_fails(loaded):
         first = search(conn, HashEmbedder(), "Apple supply chain", scope)[0]
         sdk = FakeSdk(
             [
+                route_reply("text", ["AAPL"]),
                 "Apple sold 999,999 phones [c:1].",  # unknown id and made-up number
                 f"Apple describes supplier concentration [c:{first.chunk_id}].",
             ]
@@ -141,19 +142,21 @@ def test_answer_retries_once_when_guard_fails(loaded):
             "SELECT guard_passed, route, companies FROM ops.answers WHERE answer_id=%s",
             (r.answer_id,),
         ).fetchone()
-    assert r.llm_calls == 2 and r.verified
-    assert "failed these checks" in sdk.requests[1]["messages"][-1]["content"]
+    assert r.llm_calls == 3 and r.verified  # route + answer + one retry
+    assert sdk.requests[0]["model"] == "claude-haiku-5-5"
+    assert "failed these checks" in sdk.requests[2]["messages"][-1]["content"]
     assert [c.chunk_id for c in r.citations] == [first.chunk_id]
     assert logged == {"guard_passed": True, "route": "text", "companies": ["AAPL"]}
 
 
-def test_question_without_company_makes_no_llm_call(loaded):
+def test_question_without_company_skips_the_answer_call(loaded):
     pg_url, _, _ = loaded
-    sdk = FakeSdk([])
+    sdk = FakeSdk([route_reply("text", [])])
     with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
         settings = Settings(_env_file=None, database_url=pg_url)
         llm = LlmClient(
             settings, load_llm_config(REPO_ROOT / "config"), sdk=sdk, database_url=pg_url
         )
         r = answer_question(conn, llm, HashEmbedder(), "What are the biggest risks?")
-    assert r.route == "needs_company" and sdk.requests == []
+    assert r.route == "needs_company"
+    assert [q["model"] for q in sdk.requests] == ["claude-haiku-5-5"]  # the router only
