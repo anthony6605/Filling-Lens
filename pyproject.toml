@@ -26,7 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ui = ["streamlit>=1.69.0,<2"]
+ui = ["streamlit>=1.69.0,<2", "altair>=6.4.0,<7", "pandas>=3.1.2,<4"]
 
 [project.scripts]
 filinglens = "filinglens.cli:main"

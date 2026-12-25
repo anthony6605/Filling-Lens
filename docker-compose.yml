@@ -176,11 +176,16 @@ services:
   ui:
     <<: *app
     command: ["streamlit", "run", "app/dashboard.py", "--server.port", "8502", "--server.address", "0.0.0.0", "--server.headless", "true"]
+    environment:
+      <<: *app-env
+      API_URL: http://api:8020  # the dashboard reads everything through the API
     ports:
       - "${UI_HOST_PORT:-8502}:8502"
     depends_on:
       init:
         condition: service_completed_successfully
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
