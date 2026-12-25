@@ -1,7 +1,11 @@
 """Ingestion steps run by the Airflow DAGs (and the CLI). Every step is idempotent.
 
-sync_companies -> list_filings -> download_filings -> process_filings
-(silver.companies)  (bronze.filing_manifest)  (bronze objects)  (sections, chunks)
+sync_companies -> list_filings -> download_filings -> stage_filings
+(silver.companies)  (bronze.filing_manifest)  (bronze objects)  (audit sections, chunks)
+
+Staged filings then go through risk extraction (filinglens.extract.risk_factors) and
+Write-Audit-Publish (filinglens.pipeline.wap), which copies them into silver only when every
+check passes.
 """
 
 from __future__ import annotations
@@ -204,38 +208,42 @@ def download_filings(conn: psycopg.Connection, client: EdgarClient) -> StepResul
     return result
 
 
-# ----------------------------------------------------------------------------- process
+# ----------------------------------------------------------------------------- stage (write)
 _INSERT_SECTION = """
-INSERT INTO silver.filing_sections (accession_no, cik, form, fiscal_year, fiscal_period, item,
+INSERT INTO audit.filing_sections (accession_no, cik, form, fiscal_year, fiscal_period, item,
     title, text, char_count, text_hash, method, char_start, anchor)
 VALUES (%(acc)s, %(cik)s, %(form)s, %(fy)s, %(fp)s, %(item)s, %(title)s, %(text)s, %(n)s,
     %(hash)s, %(method)s, %(start)s, %(anchor)s)
 RETURNING section_id
 """
 _INSERT_CHUNK = """
-INSERT INTO silver.chunks (section_id, ordinal, text, token_count, char_start, char_end,
+INSERT INTO audit.chunks (section_id, ordinal, text, token_count, char_start, char_end,
     embedding, accession_no, cik, fiscal_year, fiscal_period, form, item)
 VALUES (%s, %s, %s, %s, %s, %s, %s::vector, %s, %s, %s, %s, %s, %s)
 """
-
-
-class FilingRejectedError(ValueError):
-    pass
 
 
 def _vec(v) -> str:
     return "[" + ",".join(f"{x:.6f}" for x in v) + "]"
 
 
-def process_filing(
+def clear_staged(conn: psycopg.Connection, accession_no: str) -> None:
+    """Remove a filing's rows from the audit tables (staged sections, chunks, risk factors)."""
+    conn.execute("DELETE FROM audit.filing_sections WHERE accession_no=%s", (accession_no,))
+    conn.execute("DELETE FROM audit.risk_factors WHERE accession_no=%s", (accession_no,))
+    conn.execute("DELETE FROM audit.risk_extractions WHERE accession_no=%s", (accession_no,))
+
+
+def stage_filing(
     conn: psycopg.Connection,
     store: ObjectStore,
     embedder: Embedder,
     row: dict[str, Any],
     cfg: dict[str, Any],
 ) -> tuple[int, int]:
-    """Parse, check, chunk and embed one downloaded 10-K. Replaces any earlier result for the
-    same accession number. Returns (sections, chunks)."""
+    """Parse, chunk and embed one downloaded 10-K into the audit tables (status 'staged').
+    Replaces any earlier staged copy; the published (silver) copy is untouched until the
+    audit passes. Returns (sections, chunks)."""
     company = conn.execute(
         "SELECT ticker, name, fiscal_year_end FROM silver.companies WHERE cik=%s", (row["cik"],)
     ).fetchone()
@@ -245,13 +253,6 @@ def process_filing(
     sections = split_10k(text, min_chars=int(cfg["min_section_chars"]))
     noise = repeated_noise_lines(text)
     cleaned = {k: clean_text(s.text, noise) for k, s in sections.items()}
-    problems = [
-        f"item {item} {'missing' if item not in cleaned else f'has {len(cleaned[item])} chars'}"
-        for item in cfg["required_10k_items"]
-        if len(cleaned.get(item, "")) < int(cfg["min_section_chars"])
-    ]
-    if problems:
-        raise FilingRejectedError("; ".join(problems))
 
     fy = (
         fiscal_year_for(row["report_date"], company["fiscal_year_end"])
@@ -261,9 +262,7 @@ def process_filing(
     embed_items = set(cfg["embed_items"])
     n_sections = n_chunks = 0
     with conn.transaction():
-        conn.execute(
-            "DELETE FROM silver.filing_sections WHERE accession_no=%s", (row["accession_no"],)
-        )
+        clear_staged(conn, row["accession_no"])
         for item, sec in sections.items():
             body = cleaned[item]
             if not body:
@@ -326,18 +325,19 @@ def process_filing(
                 )
             n_chunks += len(chunks)
         conn.execute(
-            "UPDATE bronze.filing_manifest SET status='parsed', error=NULL, updated_at=now()"
+            "UPDATE bronze.filing_manifest SET status='staged', error=NULL, updated_at=now()"
             " WHERE accession_no=%s",
             (row["accession_no"],),
         )
     return n_sections, n_chunks
 
 
-def process_filings(
+def stage_filings(
     conn: psycopg.Connection, store: ObjectStore, embedder: Embedder, *, reprocess: bool = False
 ) -> StepResult:
-    """Parse every downloaded filing. `reprocess` also redoes filings already parsed (after a
-    parser change); each one is replaced in a single transaction."""
+    """Parse every downloaded filing into the audit tables. `reprocess` also redoes filings
+    already published (after a parser change); they stay published until the new copy passes
+    the audit."""
     cfg = pipeline_config()
     if reprocess:
         conn.execute(
@@ -353,18 +353,18 @@ def process_filings(
     result = StepResult(rows_in=len(rows))
     for row in rows:
         try:
-            n_sec, n_chunks = process_filing(conn, store, embedder, row, cfg)
-        except FilingRejectedError as e:
+            n_sec, n_chunks = stage_filing(conn, store, embedder, row, cfg)
+        except Exception as e:  # unreadable document: record it and go on with the others
             conn.execute(
                 "UPDATE bronze.filing_manifest SET status='failed', error=%s, updated_at=now()"
                 " WHERE accession_no=%s",
-                (f"sections: {e}", row["accession_no"]),
+                (f"parse: {type(e).__name__}: {e}"[:500], row["accession_no"]),
             )
             result.rows_rejected += 1
-            result.detail.setdefault("rejected", {})[row["accession_no"]] = str(e)
-            log.warning("rejected %s: %s", row["accession_no"], e)
+            result.detail.setdefault("rejected", {})[row["accession_no"]] = str(e)[:200]
+            log.exception("could not parse %s", row["accession_no"])
             continue
         result.rows_out += 1
         result.detail.setdefault("chunks", {})[row["accession_no"]] = n_chunks
-        log.info("parsed %s: %d sections, %d chunks", row["accession_no"], n_sec, n_chunks)
+        log.info("staged %s: %d sections, %d chunks", row["accession_no"], n_sec, n_chunks)
     return result

@@ -14,6 +14,7 @@ from filinglens.db.migrate import migrate
 from filinglens.llm.client import LlmClient
 from filinglens.llm.pricing import load_llm_config
 from filinglens.pipeline import ingest
+from filinglens.pipeline.wap import audit_and_publish
 from tests.fakes import FakeSdk, HashEmbedder, route_reply
 
 pytestmark = pytest.mark.integration
@@ -49,10 +50,15 @@ def loaded(pg_url):
         html = f.read()
     store = DictStore({"k/aapl.htm": html})
     with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
-        conn.execute("TRUNCATE silver.filing_sections, bronze.filing_manifest CASCADE")
+        conn.execute(
+            "TRUNCATE silver.filing_sections, bronze.filing_manifest, audit.filing_sections,"
+            " audit.risk_factors, audit.risk_extractions CASCADE"
+        )
         _seed(conn, "acc-2026", date(2026, 9, 26), "k/aapl.htm")
         _seed(conn, "acc-2025", date(2025, 9, 27), "k/aapl.htm")
-        result = ingest.process_filings(conn, store, HashEmbedder())
+        staged = ingest.stage_filings(conn, store, HashEmbedder())
+        assert staged.rows_out == 2
+        result = audit_and_publish(conn, require_risks=False)  # extraction: test_wap_db
     return pg_url, store, result
 
 
@@ -77,7 +83,8 @@ def test_reprocess_is_idempotent(loaded):
     pg_url, store, _ = loaded
     with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
         before = conn.execute("SELECT count(*) n FROM silver.chunks").fetchone()["n"]
-        ingest.process_filings(conn, store, HashEmbedder(), reprocess=True)
+        ingest.stage_filings(conn, store, HashEmbedder(), reprocess=True)
+        audit_and_publish(conn, require_risks=False)
         after = conn.execute("SELECT count(*) n FROM silver.chunks").fetchone()["n"]
     assert before == after
 
@@ -93,7 +100,8 @@ def test_filing_without_required_items_is_rejected(loaded):
             " primary_doc, object_key, status) VALUES ('acc-bad', '0000320193', '10-K',"
             " '2024-11-01', '2024-09-28', 'bad.htm', 'k/bad.htm', 'downloaded')"
         )
-        result = ingest.process_filings(conn, store, HashEmbedder())
+        ingest.stage_filings(conn, store, HashEmbedder())
+        result = audit_and_publish(conn, require_risks=False)
         row = conn.execute(
             "SELECT status, error FROM bronze.filing_manifest WHERE accession_no='acc-bad'"
         ).fetchone()
@@ -101,7 +109,7 @@ def test_filing_without_required_items_is_rejected(loaded):
             "SELECT count(*) n FROM silver.filing_sections WHERE accession_no='acc-bad'"
         ).fetchone()["n"]
     assert result.rows_rejected == 1
-    assert row["status"] == "failed" and "item 1A missing" in row["error"]
+    assert row["status"] == "failed" and "audit: item 1A missing" in row["error"]
     assert n == 0
 
 
