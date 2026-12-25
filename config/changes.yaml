@@ -1,0 +1,31 @@
+# Change detector settings (filinglens.changes). Code finds what changed between a 10-K and
+# the company's previous 10-K; the LLM only explains the differences it is given.
+# Bump detector_version after changing anything here, so stored comparisons are recomputed.
+detector_version: v2
+
+# Sections compared paragraph by paragraph.
+compare_items: ["1", "1A", "3", "7", "7A"]
+# Paragraphs shorter than this (headings, page labels) are not compared on their own.
+min_paragraph_chars: 80
+# Word-level similarity (0-1) after numbers and years are masked. At or above `same`, a
+# paragraph is unchanged; between `rewritten` and `same`, it was rewritten; below, the old
+# paragraph was removed and the new one added.
+paragraph_same: 0.90
+paragraph_rewritten: 0.50
+
+# Risk factors are matched year to year in two passes (tuned on the dev companies' real
+# 10-K pairs, see docs/DECISIONS.md D-033):
+# 1. same heading: word similarity of the titles (the filing's own headings) >= this
+risk_title_same: 0.85
+# 2. reworded heading: embedding similarity (cosine) of "title. summary" >= this
+risk_match: 0.87
+
+# Year-over-year moves in key numbers that are worth reporting.
+margin_move_pp: 2.0            # gross, operating and net margin change, in percentage points
+growth_move_pp: 10.0           # change in revenue growth rate, in percentage points
+
+# What the explain step sends to the LLM (the report cites only these items).
+explain:
+  max_paragraphs: 24           # added/rewritten paragraphs, most substantial first
+  max_paragraph_chars: 700     # longer paragraphs are cut, marked with "..."
+  latest_only: true            # explain each company's latest 10-K; --all explains every pair

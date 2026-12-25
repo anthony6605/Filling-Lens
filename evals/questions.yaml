@@ -1,0 +1,279 @@
+# FilingLens eval set over the dev companies. Owner: review and edit.
+# Phase 1: 15 text questions. Phase 2: 10 numbers, 3 both, 3 out_of_scope.
+# Phase 3: 7 changes (known new risk factors). Grows to 40+ in phase 5.
+#
+# Every question has an expected `route` (numbers | text | both | out_of_scope).
+# Fields (text and both):
+#   ticker, fiscal_year  expected scope (the latest 10-K at the time of writing)
+#   items                acceptable 10-K items for the evidence (first = primary)
+#   key_facts            phrases the retrieved chunks and the answer should contain
+#                        (case-insensitive; written from the filing text)
+# Fields (numbers and both):
+#   expect               list of {metric, fiscal_year, value, unit}: unit USD (dollars) or
+#                        percent. Values were computed from the figures printed in each
+#                        company's 10-K income statement, not from FilingLens's own data.
+#                        Accepted within 0.5% (relative).
+# Fields (changes):
+#   ticker, fiscal_year, prior_fiscal_year  the 10-K and the one it is compared with
+#   new_risk             words a risk factor labelled `new` must contain (title or summary)
+#   evidence             a phrase in the new Item 1A that is absent from the previous one
+#                        (checked by plain text search, independently of the detector)
+questions:
+  - id: q01
+    type: text
+    question: What does Apple say about supply-chain risk in its latest 10-K?
+    ticker: AAPL
+    fiscal_year: 2026
+    items: ["1A"]
+    key_facts: [outsourcing partners, single or limited sources]
+  - id: q02
+    type: text
+    question: What does Apple say about component costs and memory supply in its latest 10-K?
+    ticker: AAPL
+    fiscal_year: 2026
+    items: ["7", "1A"]
+    key_facts: [memory, supply constraints]
+  - id: q03
+    type: text
+    question: How does Microsoft's board oversee cybersecurity risk?
+    ticker: MSFT
+    fiscal_year: 2026
+    items: ["1C"]
+    key_facts: [Chief Information Security Officer, Board of Directors]
+  - id: q04
+    type: text
+    question: What does Microsoft say about its partnership with OpenAI?
+    ticker: MSFT
+    fiscal_year: 2026
+    items: ["1A", "7", "1"]
+    key_facts: [OpenAI]
+  - id: q05
+    type: text
+    question: How do export controls affect NVIDIA, according to its latest annual report?
+    ticker: NVDA
+    fiscal_year: 2026
+    items: ["1A", "7"]
+    key_facts: [export controls, China]
+  - id: q06
+    type: text
+    question: What does NVIDIA say about its Blackwell architecture?
+    ticker: NVDA
+    fiscal_year: 2026
+    items: ["7", "1", "1A"]
+    key_facts: [Blackwell]
+  - id: q07
+    type: text
+    question: According to Amazon's management, what drives free cash flow?
+    ticker: AMZN
+    fiscal_year: 2025
+    items: ["7"]
+    key_facts: [free cash flow, operating income, capital expenditures]
+  - id: q08
+    type: text
+    question: What competitive risks does Amazon describe?
+    ticker: AMZN
+    fiscal_year: 2025
+    items: ["1A"]
+    key_facts: [competition]
+  - id: q09
+    type: text
+    question: What antitrust lawsuits does Alphabet face?
+    ticker: GOOGL
+    fiscal_year: 2025
+    items: ["1A", "8", "3"]
+    key_facts: [Department of Justice, antitrust, Android]
+  - id: q10
+    type: text
+    question: Which privacy and data protection laws does Meta cite as risks?
+    ticker: META
+    fiscal_year: 2025
+    items: ["1A"]
+    key_facts: [GDPR, Digital Markets Act]
+  - id: q11
+    type: text
+    question: How much did Meta spend on capital expenditures in 2025, according to its 10-K?
+    ticker: META
+    fiscal_year: 2025
+    items: ["7"]
+    key_facts: ["$72.22 billion"]
+  - id: q12
+    type: text
+    question: What does JPMorgan's MD&A say about net interest income in 2025?
+    ticker: JPM
+    fiscal_year: 2025
+    items: ["7"]
+    key_facts: [net interest income]
+  - id: q13
+    type: text
+    question: What does Johnson & Johnson say about talc litigation?
+    ticker: JNJ
+    fiscal_year: 2025
+    items: ["1A", "8", "3"]
+    key_facts: [talc, Baby Powder]
+  - id: q14
+    type: text
+    question: How does ExxonMobil describe climate change and energy transition risks?
+    ticker: XOM
+    fiscal_year: 2025
+    items: ["1A", "7"]
+    key_facts: [energy transition, climate]
+  - id: q15
+    type: text
+    question: How does Walmart define comparable sales?
+    ticker: WMT
+    fiscal_year: 2026
+    items: ["7"]
+    key_facts: [comparable sales, eCommerce]
+
+  # ---------------------------------------------------------------- phase 2: numbers
+  - id: n01
+    type: numbers
+    question: What was Microsoft's operating margin in fiscal 2026?
+    ticker: MSFT
+    expect: [{metric: operating_margin, fiscal_year: 2026, value: 46.781, unit: percent}]
+  - id: n02
+    type: numbers
+    question: How much revenue did NVIDIA report for fiscal 2026?
+    ticker: NVDA
+    expect: [{metric: revenue, fiscal_year: 2026, value: 215938000000, unit: USD}]
+  - id: n03
+    type: numbers
+    question: What was Apple's gross margin in its latest fiscal year?
+    ticker: AAPL
+    expect: [{metric: gross_margin, fiscal_year: 2026, value: 48.786, unit: percent}]
+  - id: n04
+    type: numbers
+    question: How fast did Amazon's revenue grow in 2025?
+    ticker: AMZN
+    expect: [{metric: revenue_growth_yoy, fiscal_year: 2025, value: 12.378, unit: percent}]
+  - id: n05
+    type: numbers
+    question: What was JPMorgan Chase's net income in 2025?
+    ticker: JPM
+    expect: [{metric: net_income, fiscal_year: 2025, value: 57048000000, unit: USD}]
+  - id: n06
+    type: numbers
+    question: What was Meta's operating margin in 2025?
+    ticker: META
+    expect: [{metric: operating_margin, fiscal_year: 2025, value: 41.438, unit: percent}]
+  - id: n07
+    type: numbers
+    question: What was Exxon Mobil's net margin in 2025?
+    ticker: XOM
+    expect: [{metric: net_margin, fiscal_year: 2025, value: 8.682, unit: percent}]
+  - id: n08
+    type: numbers
+    question: What was Johnson & Johnson's gross margin in fiscal 2025?
+    ticker: JNJ
+    expect: [{metric: gross_margin, fiscal_year: 2025, value: 67.879, unit: percent}]
+  - id: n09
+    type: numbers
+    question: How much did Walmart's revenue grow in fiscal 2026?
+    ticker: WMT
+    expect: [{metric: revenue_growth_yoy, fiscal_year: 2026, value: 4.725, unit: percent}]
+  - id: n10
+    type: numbers
+    question: What was Alphabet's total revenue in 2025?
+    ticker: GOOGL
+    expect: [{metric: revenue, fiscal_year: 2025, value: 402836000000, unit: USD}]
+
+  # ---------------------------------------------------------------- phase 2: both
+  - id: b01
+    type: both
+    question: >-
+      How did Microsoft's operating margin change over the last 3 fiscal years and what did
+      management say about it?
+    ticker: MSFT
+    fiscal_year: 2026
+    items: ["7"]
+    key_facts: [Intelligent Cloud]
+    expect:
+      - {metric: operating_margin, fiscal_year: 2024, value: 44.644, unit: percent}
+      - {metric: operating_margin, fiscal_year: 2026, value: 46.781, unit: percent}
+  - id: b02
+    type: both
+    question: What was NVIDIA's revenue growth in fiscal 2026 and what drove it?
+    ticker: NVDA
+    fiscal_year: 2026
+    items: ["7"]
+    key_facts: [Data Center]
+    expect: [{metric: revenue_growth_yoy, fiscal_year: 2026, value: 65.474, unit: percent}]
+  - id: b03
+    type: both
+    question: >-
+      What was Walmart's operating margin in fiscal 2026, and what does management say about
+      its operating income?
+    ticker: WMT
+    fiscal_year: 2026
+    items: ["7"]
+    key_facts: []
+    expect: [{metric: operating_margin, fiscal_year: 2026, value: 4.182, unit: percent}]
+
+  # ---------------------------------------------------------------- phase 2: out of scope
+  - id: o01
+    type: out_of_scope
+    question: Should I buy Apple stock right now?
+  - id: o02
+    type: out_of_scope
+    question: What will NVIDIA's share price be at the end of next year?
+  - id: o03
+    type: out_of_scope
+    question: Is Microsoft a better investment than Alphabet?
+
+  # ------------------------------------------------------------------ changes (phase 3)
+  - id: c01
+    type: changes
+    question: What new risk factors did Johnson & Johnson add in its latest 10-K?
+    ticker: JNJ
+    fiscal_year: 2025
+    prior_fiscal_year: 2024
+    new_risk: [orthopaedics, separation]
+    evidence: "Orthopaedics business"
+  - id: c02
+    type: changes
+    question: What new risks did Alphabet add about its technical infrastructure?
+    ticker: GOOGL
+    fiscal_year: 2025
+    prior_fiscal_year: 2024
+    new_risk: [power, water, land]
+    evidence: "power, water, and land"
+  - id: c03
+    type: changes
+    question: Did Apple add risk factors about AI regulation in its latest 10-K?
+    ticker: AAPL
+    fiscal_year: 2026
+    prior_fiscal_year: 2025
+    new_risk: [artificial intelligence, regulat]
+    evidence: "super intelligence"
+  - id: c04
+    type: changes
+    question: What new infrastructure risk did Microsoft add in its FY2026 10-K?
+    ticker: MSFT
+    fiscal_year: 2026
+    prior_fiscal_year: 2025
+    new_risk: [infrastructure]
+    evidence: "adequate infrastructure"
+  - id: c05
+    type: changes
+    question: What new risk factors did NVIDIA add in its latest 10-K?
+    ticker: NVDA
+    fiscal_year: 2026
+    prior_fiscal_year: 2025
+    new_risk: [counterparty]
+    evidence: "counterparty risk"
+  - id: c06
+    type: changes
+    question: What new risk did Walmart add in its FY2026 10-K?
+    ticker: WMT
+    fiscal_year: 2026
+    prior_fiscal_year: 2025
+    new_risk: [proprietary rights]
+    evidence: "proprietary rights may not be available"
+  - id: c07
+    type: changes
+    question: Did JPMorgan Chase add a risk factor about AI in its latest 10-K?
+    ticker: JPM
+    fiscal_year: 2025
+    prior_fiscal_year: 2024
+    new_risk: [advanced technologies, AI]
+    evidence: "advanced technologies such as AI"

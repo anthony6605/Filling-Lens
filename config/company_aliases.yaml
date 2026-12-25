@@ -1,0 +1,16 @@
+# Extra names that identify a company in a question (lower case). Tickers and the registered
+# names in silver.companies (without Inc., Corp., ...) are matched automatically.
+aliases:
+  AAPL: [apple]
+  MSFT: [microsoft]
+  NVDA: [nvidia]
+  AMZN: [amazon, aws]
+  GOOGL: [alphabet, google, goog]
+  META: [meta, facebook]
+  JPM: [jpmorgan, jp morgan, jpmorgan chase, chase]
+  JNJ: [johnson & johnson, johnson and johnson, j&j]
+  XOM: [exxon, exxonmobil, exxon mobil]
+  WMT: [walmart, wal-mart]
+
+# Names that are also ordinary words: matched only when capitalised ("Meta", not "meta").
+case_sensitive: [meta, chase]

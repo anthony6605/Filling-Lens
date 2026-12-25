@@ -1,0 +1,55 @@
+sources:
+  - name: silver
+    description: Tables loaded by the Python pipeline (filinglens.pipeline, filinglens.changes).
+    schema: silver
+    tables:
+      - name: companies
+        description: One row per filer CIK; predecessors map to their successor's ticker.
+      - name: financial_facts
+        description: >
+          Deduplicated XBRL facts, labelled with fiscal_year and fiscal_period from the
+          company's own fiscal calendar (filinglens.pipeline.xbrl).
+      - name: risk_factors
+        description: >
+          Risk factors extracted from Item 1A with structured outputs; published only after
+          the audit (schema, evidence chunks in the same filing).
+        columns:
+          - name: risk_id
+            data_tests: [unique, not_null]
+          - name: category
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: [macro, competition, regulatory, legal, supply_chain, cyber, financial, operational, esg, other]
+          - name: title
+            data_tests: [not_null]
+      - name: filing_changes
+        description: One row per 10-K compared with the company's previous 10-K.
+        columns:
+          - name: accession_no
+            data_tests: [unique, not_null]
+      - name: section_changes
+        description: Paragraphs added, removed or rewritten between the two 10-Ks.
+      - name: risk_changes
+        description: This year's risk factors matched to last year's (new, removed, rewritten, unchanged).
+        columns:
+          - name: change_type
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: [new, removed, rewritten, unchanged]
+      - name: number_moves
+        description: Year-over-year moves in key numbers above the configured thresholds.
+      - name: change_reports
+        description: LLM-written what-changed reports that passed the guard.
+  - name: bronze
+    schema: bronze
+    tables:
+      - name: filing_manifest
+        description: Every filing listed from the submissions API, with its processing status.
+  - name: ref
+    schema: ref
+    tables:
+      - name: fiscal_calendar
+        description: Fiscal periods each company reported (FY, Q1-Q3), built from its 10-K/10-Q facts.

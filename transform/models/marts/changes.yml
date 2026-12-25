@@ -1,0 +1,75 @@
+models:
+  - name: fct_risk_profile
+    description: >
+      Risk factors per company and fiscal year: count by category, and new / removed /
+      rewritten versus the previous 10-K (NULL for the oldest loaded 10-K).
+    agg_time_dimension: fiscal_year_date
+    semantic_model:
+      enabled: true
+      name: risk_profile
+    data_tests:
+      - max_shrink:
+          arguments:
+            published_schema: gold
+      - unique_combination:
+          arguments:
+            columns: [ticker, fiscal_year]
+    columns:
+      - name: company_risk_year
+        entity:
+          type: primary
+          name: company_risk_year
+        data_tests: [unique, not_null]
+      - name: fiscal_year_date
+        granularity: day
+        dimension:
+          type: time
+      - name: ticker
+        dimension:
+          type: categorical
+        data_tests: [not_null]
+      - name: fiscal_year
+        dimension:
+          type: categorical
+        data_tests: [not_null]
+      - name: accession_no
+        data_tests: [unique, not_null]
+      - name: risk_count
+        data_tests: [not_null]
+    metrics:
+      - name: risk_count
+        label: Risk factors in the 10-K
+        type: simple
+        agg: sum
+        expr: risk_count
+      - name: new_risk_count
+        label: New risk factors versus the previous 10-K
+        type: simple
+        agg: sum
+        expr: new_risk_count
+      - name: removed_risk_count
+        label: Risk factors removed versus the previous 10-K
+        type: simple
+        agg: sum
+        expr: removed_risk_count
+
+  - name: mart_filing_changes
+    description: >
+      What changed in each 10-K versus the company's previous 10-K: sections (paragraphs
+      added, removed, rewritten), risk factors (new, removed, rewritten), number moves above
+      the thresholds, and the LLM report (only when it passed the guard).
+    data_tests:
+      - max_shrink:
+          arguments:
+            published_schema: gold
+    columns:
+      - name: accession_no
+        data_tests: [unique, not_null]
+      - name: ticker
+        data_tests: [not_null]
+      - name: prior_accession_no
+        data_tests: [not_null]
+      - name: fiscal_year
+        data_tests: [not_null]
+      - name: has_report
+        data_tests: [not_null]

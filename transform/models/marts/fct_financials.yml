@@ -1,0 +1,119 @@
+models:
+  - name: fct_financials
+    data_tests:
+      - max_shrink:
+          arguments:
+            published_schema: gold
+    description: >
+      Income-statement metrics per company and fiscal period (FY, Q1-Q3), from XBRL facts.
+      The copilot's numbers come from this table through fixed, parameterized queries
+      (filinglens.copilot.numbers); the LLM never computes a number.
+    columns:
+      - name: cik
+        data_tests: [not_null]
+      - name: ticker
+        data_tests: [not_null]
+      - name: fiscal_year
+        data_tests: [not_null]
+      - name: fiscal_period
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [FY, Q1, Q2, Q3]
+      - name: period_end
+        description: From ref.fiscal_calendar.
+        data_tests: [not_null]
+      - name: revenue
+        data_tests: [not_null]
+      - name: lineage
+        description: Per metric, the XBRL concept and filing (accession no.) the value came from.
+
+  - name: fct_financials_annual
+    description: Fiscal-year rows of fct_financials; the semantic layer is defined on this model.
+    data_tests:
+      - max_shrink:
+          arguments:
+            published_schema: gold
+    agg_time_dimension: fiscal_year_date
+    semantic_model:
+      enabled: true
+      name: financials_annual
+    columns:
+      - name: company_fiscal_year
+        entity:
+          type: primary
+          name: company_fiscal_year
+        data_tests: [unique, not_null]
+      - name: cik
+        entity:
+          type: foreign
+          name: company
+      - name: fiscal_year_date
+        granularity: day
+        dimension:
+          type: time
+      - name: ticker
+        dimension:
+          type: categorical
+      - name: company_name
+        dimension:
+          type: categorical
+      - name: fiscal_year
+        dimension:
+          type: categorical
+    metrics:
+      - name: revenue
+        label: Revenue (USD)
+        type: simple
+        agg: sum
+        expr: revenue
+      - name: gross_profit
+        label: Gross profit (USD)
+        type: simple
+        agg: sum
+        expr: gross_profit
+      - name: operating_income
+        label: Operating income (USD)
+        type: simple
+        agg: sum
+        expr: operating_income
+      - name: net_income
+        label: Net income (USD)
+        type: simple
+        agg: sum
+        expr: net_income
+
+  - name: metricflow_time_spine
+    description: Daily time spine for MetricFlow.
+    time_spine:
+      standard_granularity_column: date_day
+    columns:
+      - name: date_day
+        granularity: day
+
+metrics:
+  - name: gross_margin
+    label: Gross margin (gross profit / revenue)
+    type: ratio
+    numerator: gross_profit
+    denominator: revenue
+  - name: operating_margin
+    label: Operating margin (operating income / revenue)
+    type: ratio
+    numerator: operating_income
+    denominator: revenue
+  - name: net_margin
+    label: Net margin (net income / revenue)
+    type: ratio
+    numerator: net_income
+    denominator: revenue
+  - name: revenue_growth_yoy
+    label: Revenue growth, year over year
+    type: derived
+    expr: (revenue - revenue_prior_year) / revenue_prior_year
+    input_metrics:
+      - name: revenue
+      - name: revenue
+        alias: revenue_prior_year
+        offset_window: 1 year

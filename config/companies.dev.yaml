@@ -13,3 +13,8 @@ tickers:
   - JNJ    # Johnson & Johnson: healthcare
   - XOM    # Exxon Mobil: energy
   - WMT    # Walmart: FY ends late January
+
+# Older filer CIKs whose filings belong to a ticker. ExxonMobil Holdings Corp (CIK 2115436)
+# became the XOM registrant in 2026; Exxon Mobil Corp's 10-Ks remain under CIK 34088.
+predecessor_ciks:
+  XOM: ["0000034088"]

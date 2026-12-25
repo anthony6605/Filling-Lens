@@ -1,0 +1,35 @@
+# FilingLens dbt project: silver facts -> gold marts, ref.company (SCD2 snapshot), semantic layer.
+# Run it through `filinglens dbt <command>`, which sets the connection from DATABASE_URL.
+name: filinglens
+version: "2.0.0"
+config-version: 2
+profile: filinglens
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+snapshot-paths: ["snapshots"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+clean-targets: ["target", "logs"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  filinglens:
+    +schema: gold
+    staging:
+      +materialized: ephemeral
+    marts:
+      +materialized: table
+    ref:
+      +schema: ref
+      +materialized: view
+
+seeds:
+  filinglens:
+    +schema: ref
+
+snapshots:
+  filinglens:
+    +schema: ref

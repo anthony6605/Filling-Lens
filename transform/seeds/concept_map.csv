@@ -1,0 +1,17 @@
+metric,concept,priority
+revenue,us-gaap:Revenues,1
+revenue,us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax,2
+revenue,us-gaap:RevenuesNetOfInterestExpense,3
+revenue,us-gaap:SalesRevenueNet,4
+revenue,us-gaap:RevenueFromContractWithCustomerIncludingAssessedTax,5
+sales_revenue,us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax,1
+sales_revenue,us-gaap:SalesRevenueNet,2
+sales_revenue,us-gaap:RevenueFromContractWithCustomerIncludingAssessedTax,3
+sales_revenue,us-gaap:Revenues,4
+cost_of_revenue,us-gaap:CostOfRevenue,1
+cost_of_revenue,us-gaap:CostOfGoodsAndServicesSold,2
+cost_of_revenue,us-gaap:CostOfGoodsSold,3
+gross_profit,us-gaap:GrossProfit,1
+operating_income,us-gaap:OperatingIncomeLoss,1
+net_income,us-gaap:NetIncomeLoss,1
+net_income,us-gaap:ProfitLoss,2

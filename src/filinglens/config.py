@@ -23,6 +23,7 @@ class Settings(BaseSettings):
 
     filinglens_env: Literal["dev", "full"] = "dev"
     config_dir: Path = REPO_ROOT / "config"
+    transform_dir: Path = REPO_ROOT / "transform"  # the dbt project
 
     # SEC
     sec_user_agent_name: str = ""
@@ -97,6 +98,14 @@ def load_yaml(name: str, config_dir: Path | None = None) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"{path} must contain a mapping at the top level")
     return data
+
+
+def load_predecessor_ciks(settings: Settings | None = None) -> dict[str, list[str]]:
+    """Ticker -> older filer CIKs (10 digits) whose filings belong to that ticker."""
+    settings = settings or get_settings()
+    data = load_yaml(settings.companies_file.name, settings.config_dir)
+    raw = data.get("predecessor_ciks") or {}
+    return {str(t).upper(): [str(c).zfill(10) for c in ciks] for t, ciks in raw.items()}
 
 
 def load_tickers(settings: Settings | None = None) -> list[str]:
