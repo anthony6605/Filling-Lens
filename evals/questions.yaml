@@ -1,6 +1,6 @@
 # FilingLens eval set over the dev companies. Owner: review and edit.
 # Phase 1: 15 text questions. Phase 2: 10 numbers, 3 both, 3 out_of_scope.
-# Grows to 40+ (adding changes) in later phases.
+# Phase 3: 7 changes (known new risk factors). Grows to 40+ in phase 5.
 #
 # Every question has an expected `route` (numbers | text | both | out_of_scope).
 # Fields (text and both):
@@ -13,6 +13,11 @@
 #                        percent. Values were computed from the figures printed in each
 #                        company's 10-K income statement, not from FilingLens's own data.
 #                        Accepted within 0.5% (relative).
+# Fields (changes):
+#   ticker, fiscal_year, prior_fiscal_year  the 10-K and the one it is compared with
+#   new_risk             words a risk factor labelled `new` must contain (title or summary)
+#   evidence             a phrase in the new Item 1A that is absent from the previous one
+#                        (checked by plain text search, independently of the detector)
 questions:
   - id: q01
     type: text
@@ -215,3 +220,60 @@ questions:
     type: out_of_scope
     question: Is Microsoft a better investment than Alphabet?
 
+  # ------------------------------------------------------------------ changes (phase 3)
+  - id: c01
+    type: changes
+    question: What new risk factors did Johnson & Johnson add in its latest 10-K?
+    ticker: JNJ
+    fiscal_year: 2025
+    prior_fiscal_year: 2024
+    new_risk: [orthopaedics, separation]
+    evidence: "Orthopaedics business"
+  - id: c02
+    type: changes
+    question: What new risks did Alphabet add about its technical infrastructure?
+    ticker: GOOGL
+    fiscal_year: 2025
+    prior_fiscal_year: 2024
+    new_risk: [power, water, land]
+    evidence: "power, water, and land"
+  - id: c03
+    type: changes
+    question: Did Apple add risk factors about AI regulation in its latest 10-K?
+    ticker: AAPL
+    fiscal_year: 2026
+    prior_fiscal_year: 2025
+    new_risk: [artificial intelligence, regulat]
+    evidence: "super intelligence"
+  - id: c04
+    type: changes
+    question: What new infrastructure risk did Microsoft add in its FY2026 10-K?
+    ticker: MSFT
+    fiscal_year: 2026
+    prior_fiscal_year: 2025
+    new_risk: [infrastructure]
+    evidence: "adequate infrastructure"
+  - id: c05
+    type: changes
+    question: What new risk factors did NVIDIA add in its latest 10-K?
+    ticker: NVDA
+    fiscal_year: 2026
+    prior_fiscal_year: 2025
+    new_risk: [counterparty]
+    evidence: "counterparty risk"
+  - id: c06
+    type: changes
+    question: What new risk did Walmart add in its FY2026 10-K?
+    ticker: WMT
+    fiscal_year: 2026
+    prior_fiscal_year: 2025
+    new_risk: [proprietary rights]
+    evidence: "proprietary rights may not be available"
+  - id: c07
+    type: changes
+    question: Did JPMorgan Chase add a risk factor about AI in its latest 10-K?
+    ticker: JPM
+    fiscal_year: 2025
+    prior_fiscal_year: 2024
+    new_risk: [advanced technologies, AI]
+    evidence: "advanced technologies such as AI"

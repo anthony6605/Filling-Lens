@@ -6,10 +6,13 @@ A 10-K is often 100+ pages, and finding what changed since last year takes hours
 ingests 10-K, 10-Q and 8-K filings for large US companies straight from SEC EDGAR. It answers
 questions with cited sources, writes "what changed" reports, and sends alerts.
 
-> **Status: phase 2 (numbers and the company model).** The latest 10-K of each of 10 companies
-> is searchable, and their XBRL financial data feeds a dbt gold layer with a semantic layer.
-> `POST /ask` routes each question to numbers (SQL), text (filing excerpts) or both, and checks
-> every number in the answer against its source. See [Roadmap](#roadmap).
+> **Status: phase 3 (what changed and the quality gate).** The last three 10-Ks of each of 10
+> companies are searchable, with their risk factors extracted by Claude, and every 10-K has a
+> "what changed" comparison with the year before: new, removed and reworded risk factors,
+> changed paragraphs and big moves in the numbers, explained in a cited report. Nothing reaches
+> users without passing Write-Audit-Publish. `POST /ask` routes each question to numbers (SQL),
+> text (filing excerpts) or both, and checks every number in the answer against its source.
+> See [Roadmap](#roadmap).
 
 ## Core design rules
 
@@ -58,9 +61,12 @@ make env          # creates .env from .env.example
 make up           # builds and starts everything, waits until healthy
 make test         # lint-free unit tests + integration tests against the compose Postgres
 make airflow-smoke  # runs the healthcheck DAG inside Airflow
-make ingest       # latest 10-K for the 10 dev companies: about 20 SEC requests, no LLM cost
+make ingest       # 3 newest 10-Ks for the 10 dev companies (about 50 SEC requests), risk
+                  # factors extracted by Haiku (about $0.005 per 10-K), audited, published
 make xbrl         # XBRL company facts: about 11 SEC requests, no LLM cost
-make dbt-build    # gold.fct_financials, ref.company (SCD2), semantic layer checks
+make changes      # compare each 10-K with the previous one (free), reports for the latest
+                  # 10-Ks (Sonnet, about $0.04 each)
+make wap          # dbt: build + test in audit, publish gold/ref only if every test passes
 ```
 
 Ask a question (needs `ANTHROPIC_API_KEY` in `.env`; about $0.011 per new answer, repeats are
@@ -76,8 +82,9 @@ fiscal years and metrics it used, every number given to the model (`numbers`), t
 citations: `f:...` for numbers (with a link to the filing) and `c:...` for filing excerpts
 (with a link to the section on sec.gov).
 
-In Airflow, `edgar_poll` (hourly) → `filings_download` → `filings_process` keep the filings
-current, and `xbrl_refresh` (daily) reloads the facts and runs `dbt build`.
+In Airflow, assets chain the DAGs: `edgar_poll` (hourly) → `filings_download` →
+`filings_process` (stage → extract_risks → audit_publish) → `filing_changes` (detect → explain)
+→ `dbt_wap`; `xbrl_refresh` (daily) reloads the facts and also triggers `dbt_wap`.
 
 | Service | URL |
 |---|---|
@@ -119,8 +126,8 @@ docs/          DECISIONS.md, DATA_MODEL.md
 | 0 | Scaffold: compose stack, schema, CI | **done** |
 | 1 | Thin slice: latest 10-K for 10 companies → sections → embeddings → cited text answers | **done** |
 | 2 | XBRL numbers, company model (SCD2), dbt gold, semantic layer, router, number guard | **done** |
-| 3 | 3 years of 10-Ks, risk extraction, change detector, Write-Audit-Publish | next |
-| 4 | Dashboard, alerts, full API, feedback | |
+| 3 | 3 years of 10-Ks, risk extraction, change detector, Write-Audit-Publish | **done** |
+| 4 | Dashboard, alerts, full API, feedback | next |
 | 5 | 40+ evals, CI eval gate, 50 companies, cost and latency report | |
 | 6 | Optional: Terraform on AWS | |
 
@@ -321,10 +328,96 @@ from `ops.llm_calls`): $0.55.
 - SCD2 history starts with the first snapshot; earlier renames (the SEC's former names) are
   not back-filled.
 - No Write-Audit-Publish yet: `dbt build` writes gold directly and fails the DAG task on a
-  failing test (phase 3).
+  failing test (done in phase 3).
 - Key facts are still checked by substring match (q09, q10, q14 lose points for wording).
 - The images still aren't built in CI. They were rebuilt locally: `xbrl_refresh` runs inside
   Airflow (`airflow dags test`: 145,250 facts, then `dbt build` 25/25 in 11 s), and the
   rebuilt API container answers the Microsoft question above with route `both`, 7 numbers,
   3 MD&A citations and `verified: true`.
 
+## Phase 3: how it works
+
+1. **Three 10-Ks per company** (`make ingest`): the two older 10-Ks of each company were
+   downloaded (20 documents) and all 30 were parsed and embedded again through the new gate.
+2. **Write**: a parsed 10-K lands in the `audit` schema (sections, chunks, embeddings), then
+   **risk extraction** (`claude-haiku-5-5`, structured output) lists every risk factor in
+   Item 1A: the filing's own heading, a category (macro, competition, regulatory, legal,
+   supply chain, cyber, financial, operational, ESG, other), a summary of at most 40 words and
+   the chunks it comes from.
+3. **Audit**: code checks every staged filing: items 1A and 7 present with 2,000+ characters,
+   chunks and embeddings everywhere they should be, at least 3 risk factors, every risk factor
+   valid against the schema, and every cited chunk in the same filing.
+4. **Publish**: a filing that passes is copied into silver in one transaction; one that fails
+   is marked `failed` with the reasons and users keep seeing the previous data.
+5. **Change detector** (code, no LLM), for each 10-K and the one before it:
+   - paragraphs of items 1, 1A, 3, 7 and 7A labelled unchanged, rewritten, added or removed
+     (numbers are masked first, so "fiscal 2025" → "fiscal 2026" is not a change);
+   - risk factors matched across years: same heading → unchanged; otherwise embedding
+     similarity → reworded; and a "new" risk whose heading already appears in last year's
+     text is not new (D-033);
+   - number moves: margins moving 2+ percentage points, revenue growth changing 10+ points.
+6. **Explain**: `claude-sonnet-5-6` gets only those differences, each with an id, and writes a
+   short cited report. The guard checks every id and every number; a report that fails twice
+   is kept in `audit` and not published.
+7. **dbt Write-Audit-Publish** (`make wap`): every model is built and tested in the `audit`
+   schema (54 nodes, including a 20% row-count shrink limit) and moved into `gold`/`ref` in
+   one transaction only if all pass. New gold models: `fct_risk_profile` (risk factors per
+   company and year, by category, with new/removed counts) and `mart_filing_changes` (one row
+   per compared 10-K, with its report). New semantic metrics: `risk_count`, `new_risk_count`,
+   `removed_risk_count`.
+
+## Phase 3: what was tested
+
+**Tested**
+- 237 tests in total (unit + integration), all passing; ruff clean.
+- Unit: paragraph diff (moves, rewrites, year roll-forward), risk matching (heading pass,
+  embedding pass, one partner each, text check), number moves (thresholds, the growth change
+  computed in code), extraction (schema rules, local chunk ids, retry with errors, split on
+  max_tokens, refusal), every audit rule, the dbt publish list, and the report guard.
+- Integration, on a throwaway database with real Apple 10-K text and a fake LLM:
+  - stage → extract → audit → publish; staged rows are invisible to the copilot until
+    published, and every published risk cites a chunk of its own filing;
+  - **broken batches are blocked**: an extraction citing a chunk that doesn't exist and an
+    unknown category (the filing is marked failed with the reasons, `ops.pipeline_runs` says
+    `blocked`, and search returns exactly the chunks it returned before); a change report with
+    a made-up number (not published); an XBRL value that makes gross profit exceed revenue, and
+    a table losing half its rows (dbt blocks both; gold keeps its old values);
+  - change detection (idempotent) and a report that cites risks with links to sec.gov;
+  - `gold.mart_filing_changes` and `gold.fct_risk_profile` built through the dbt gate.
+- On the real data (10 dev companies, 30 10-Ks):
+
+| Check | Result |
+|---|---|
+| Filings published through the audit | 30/30 (none blocked) |
+| Risk factors extracted | 989 (21-52 per 10-K, 33 on average); $0.153 for 34 calls ($0.005 per 10-K) |
+| Comparisons (10-K vs previous 10-K) | 20, in 23 s, no LLM |
+| What-changed reports for the latest 10-Ks | 10/10 published, guard passed (1 needed a retry); $0.391 ($0.039 per report) |
+| Known new risk factors detected (eval, verified by text search) | 7/7, and 7/7 cited in the report |
+| dbt Write-Audit-Publish | 54/54 nodes passed, 7 relations published |
+| Retrieval evals (default: latest 10-K) | unchanged from the baseline: item@6 1.0, facts@6 0.967, numbers 14/14 |
+
+In Airflow 3.4.1 (rebuilt images) all 7 DAGs import without errors, and `airflow dags test`
+succeeded for `filings_process` (skipped: nothing staged), `filing_changes` (nothing new: no
+LLM call) and `dbt_wap` (54/54 tests passed, 7 relations published). The chain
+`filings_published → filing_changes → changes_published → dbt_wap` was not triggered by a
+real new filing; each DAG was run on its own.
+
+Claude spend in phase 3: $0.544 (extraction $0.153, reports $0.391); total so far $1.09, from
+`ops.llm_calls`. Reports: `evals/reports/2026-12-25-changes.md`.
+
+**Not tested yet, and known limits**
+- Risk extraction is an LLM reading task: titles are the filing's headings, but where a filing
+  has none (Exxon uses short labels like "Reputation"), the model writes its own, and the split
+  of Item 1A into risks can vary from year to year. The text check (D-033) removes most of the
+  false "new" and "removed" risks this causes, not all of them.
+- Risk matching thresholds were tuned on the 10 dev companies; they need a second look on the
+  50 (phase 5).
+- Paragraph diffs are noisy for filings that restructure heavily (JPMorgan: 282 paragraphs
+  added and 378 removed in FY2025); the report gets only the 24 most substantial.
+- Ask does not use the change data yet: "what changed in Apple's 10-K?" is answered from the
+  text, not from the report. The `GET /filings/{accession}/changes` endpoint and the dashboard
+  tab are phase 4, as is routing `risk_count` / `new_risk_count` questions to the numbers route
+  (the metrics exist in the semantic layer).
+- The end-to-end Ask evals were not re-run (retrieval is unchanged and the copilot code only
+  gained the generalized guard, which is unit-tested); they are re-run in phase 5.
+- 10-Qs are listed but not downloaded (phase 5). Amendments (10-K/A) are listed, not compared.

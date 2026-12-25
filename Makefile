@@ -5,7 +5,7 @@ COMPOSE := docker compose
 # it as makefile syntax and break on values with special characters.
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down nuke ps logs build test test-unit test-integration lint fmt migrate airflow-smoke ingest xbrl dbt-build eval-retrieval eval-router eval-e2e
+.PHONY: help env up down nuke ps logs build test test-unit test-integration lint fmt migrate airflow-smoke ingest xbrl dbt-build wap changes eval-retrieval eval-router eval-e2e
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-18s %s\n", $$1, $$2}'
@@ -55,7 +55,7 @@ migrate: ## Apply DB migrations from your machine
 airflow-smoke: ## Run the healthcheck DAG once inside Airflow
 	$(COMPOSE) exec airflow-scheduler airflow dags test filinglens_healthcheck
 
-ingest: ## List, download and process the latest 10-Ks (dev companies; calls sec.gov, no LLM)
+ingest: ## List, download, stage, extract risks (Haiku, about $0.01 per new 10-K) and publish
 	uv run filinglens ingest all
 
 xbrl: ## Download company facts (XBRL) and reload silver.financial_facts (about 11 SEC requests)
@@ -63,6 +63,13 @@ xbrl: ## Download company facts (XBRL) and reload silver.financial_facts (about 
 
 dbt-build: ## dbt build: concept map, ref.company snapshot, gold models, tests
 	uv run filinglens dbt build
+
+wap: ## dbt Write-Audit-Publish: build + test in audit, publish gold only if every test passes
+	uv run filinglens wap
+
+changes: ## Detect what changed (free), then write reports for the latest 10-Ks (Sonnet, about $0.05 each)
+	uv run filinglens changes detect
+	uv run filinglens changes explain
 
 eval-retrieval: ## Retrieval and number-query evals (no LLM calls, free)
 	uv run python -m evals.run_evals retrieval

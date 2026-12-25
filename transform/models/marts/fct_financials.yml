@@ -1,5 +1,9 @@
 models:
   - name: fct_financials
+    data_tests:
+      - max_shrink:
+          arguments:
+            published_schema: gold
     description: >
       Income-statement metrics per company and fiscal period (FY, Q1-Q3), from XBRL facts.
       The copilot's numbers come from this table through fixed, parameterized queries
@@ -27,6 +31,10 @@ models:
 
   - name: fct_financials_annual
     description: Fiscal-year rows of fct_financials; the semantic layer is defined on this model.
+    data_tests:
+      - max_shrink:
+          arguments:
+            published_schema: gold
     agg_time_dimension: fiscal_year_date
     semantic_model:
       enabled: true

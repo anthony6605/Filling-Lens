@@ -1,5 +1,6 @@
 # What the ingestion pipeline lists and downloads.
-# Phase 1: latest 10-K only. Phase 3 raises annual_reports to 3 and adds 10-Qs.
+# Phase 3: the 3 newest 10-Ks per company (enough for two year-over-year comparisons).
+# 10-Qs are listed but not downloaded until phase 5.
 
 # Forms added to bronze.filing_manifest by edgar_poll (metadata only).
 list_forms: [10-K, 10-K/A, 10-Q, 10-Q/A, 8-K, 8-K/A]
@@ -8,11 +9,15 @@ list_forms: [10-K, 10-K/A, 10-Q, 10-Q/A, 8-K, 8-K/A]
 download_forms: [10-K]
 
 # How many of the newest original (non-amended) 10-Ks to keep per company.
-annual_reports: 1
+annual_reports: 3
 
 # Sections that must exist (with at least min_chars characters) for a 10-K to be published.
 required_10k_items: ["1A", "7"]
 min_section_chars: 2000
+# Risk extraction (Item 1A) must return at least this many risk factors to publish.
+min_risk_factors: 3
+# Characters of Item 1A sent per extraction call (longer sections are split, whole chunks).
+risk_extraction_max_chars: 160000
 
 # Chunking (tokens counted with the embedding model's tokenizer).
 chunk_tokens: 400

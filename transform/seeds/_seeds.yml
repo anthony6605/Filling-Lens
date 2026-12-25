@@ -1,5 +1,9 @@
 seeds:
   - name: concept_map
+    data_tests:
+      - max_shrink:
+          arguments:
+            published_schema: ref
     description: >
       Metric -> XBRL concepts in priority order. Companies tag the same line item with
       different concepts (Revenues vs RevenueFromContractWithCustomerExcludingAssessedTax), and

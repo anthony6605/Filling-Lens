@@ -1,7 +1,8 @@
 """Checks on an answer before it is returned.
 
 1. Every cited id must be in the context: chunks ([c:123]) and facts from the numbers table
-   ([f:MSFT:operating_margin:FY2026]).
+   ([f:MSFT:operating_margin:FY2026]). What-changed reports (check_report) cite risk factors
+   ([r:3]), changed paragraphs ([p:7]) and section statistics ([s:1]) the same way.
 2. An answer must cite something, unless it is the "not answered" reply.
 3. No made-up numbers. Every number in a sentence must either
    - match a fact cited in that sentence (or, failing that, a fact cited elsewhere in the
@@ -23,8 +24,9 @@ from typing import Protocol
 
 NOT_ANSWERED = "The filings provided do not answer this."
 
-_BRACKET_RE = re.compile(r"\[([^\[\]]*\b[cf]:[^\[\]]*)\]")
+_BRACKET_RE = re.compile(r"\[([^\[\]]*\b[cfprs]:[^\[\]]*)\]")
 _CHUNK_REF_RE = re.compile(r"\bc:(\d+)\b")
+_SOURCE_REF_RE = re.compile(r"\b([cprs]:\d+)\b")
 _FACT_REF_RE = re.compile(r"\bf:[A-Z][A-Z0-9.\-]*:[a-z_]+:FY\d{4}(?:-FY\d{4})?(?![\w-])")
 # A number with an optional currency sign, scale word and percent/points unit.
 _NUM_RE = re.compile(
@@ -71,6 +73,7 @@ class GuardResult:
     passed: bool
     cited_ids: list[int] = field(default_factory=list)
     cited_facts: list[str] = field(default_factory=list)
+    cited_sources: list[str] = field(default_factory=list)  # every text ref: c:1, r:2, p:3
     errors: list[str] = field(default_factory=list)
 
 
@@ -93,6 +96,15 @@ def cited_ids(text: str) -> list[int]:
         for ref in _CHUNK_REF_RE.findall(group):
             if int(ref) not in out:
                 out.append(int(ref))
+    return out
+
+
+def cited_source_refs(text: str) -> list[str]:
+    out: list[str] = []
+    for group in _BRACKET_RE.findall(text):
+        for ref in _SOURCE_REF_RE.findall(group):
+            if ref not in out:
+                out.append(ref)
     return out
 
 
@@ -173,31 +185,54 @@ def check_answer(
 ) -> GuardResult:
     """`context` maps chunk_id -> chunk text; `facts` maps fact ref -> fact, for everything
     the model was given."""
+    return check_text(answer, {f"c:{k}": v for k, v in context.items()}, question, facts)
+
+
+def check_report(
+    report: str, sources: Mapping[str, str], facts: Mapping[str, FactLike] | None = None
+) -> GuardResult:
+    """A what-changed report: `sources` maps text refs (r:1, p:2, s:3) -> their text."""
+    return check_text(report, sources, "", facts, allow_not_answered=False)
+
+
+def check_text(
+    text: str,
+    sources: Mapping[str, str],
+    question: str = "",
+    facts: Mapping[str, FactLike] | None = None,
+    *,
+    allow_not_answered: bool = True,
+) -> GuardResult:
     facts = facts or {}
-    text = answer.strip()
-    ids = cited_ids(text)
+    text = text.strip()
     refs = cited_fact_refs(text)
-    result = GuardResult(passed=True, cited_ids=ids, cited_facts=refs)
+    src_refs = cited_source_refs(text)
+    result = GuardResult(
+        passed=True,
+        cited_ids=cited_ids(text),
+        cited_facts=refs,
+        cited_sources=src_refs,
+    )
     if not text:
         result.errors.append("The answer is empty.")
-    unknown = [f"c:{i}" for i in ids if i not in context] + [r for r in refs if r not in facts]
+    unknown = [r for r in src_refs if r not in sources] + [r for r in refs if r not in facts]
     if unknown:
         result.errors.append("Cited ids that are not in the context: " + ", ".join(unknown))
-    if text and not ids and not refs and not text.startswith(NOT_ANSWERED):
-        result.errors.append(
-            f"The answer cites nothing. Cite every claim, or reply exactly: {NOT_ANSWERED}"
-        )
-    all_chunks = [context[i] for i in ids if i in context]
+    exempt = allow_not_answered and text.startswith(NOT_ANSWERED)
+    if text and not src_refs and not refs and not exempt:
+        hint = f", or reply exactly: {NOT_ANSWERED}" if allow_not_answered else "."
+        result.errors.append(f"The answer cites nothing. Cite every claim{hint}")
+    all_texts = [sources[r] for r in src_refs if r in sources]
     all_facts = [facts[r] for r in refs if r in facts]
     for sentence in _SENTENCE_RE.split(text):
-        sent_ids = [i for i in cited_ids(sentence) if i in context]
+        sent_srcs = [r for r in cited_source_refs(sentence) if r in sources]
         sent_refs = [r for r in cited_fact_refs(sentence) if r in facts]
-        chunk_sources = [context[i] for i in sent_ids] or all_chunks
+        text_sources = [sources[r] for r in sent_srcs] or all_texts
         fact_sources = [facts[r] for r in sent_refs] or all_facts
         for n in parse_numbers(sentence):
             if n.is_year or _appears(n.raw, [question]):
                 continue
-            if any(_matches_fact(n, f) for f in fact_sources) or _appears(n.raw, chunk_sources):
+            if any(_matches_fact(n, f) for f in fact_sources) or _appears(n.raw, text_sources):
                 continue
             uncited = [r for r, f in facts.items() if _matches_fact(n, f)]
             if uncited:
@@ -205,7 +240,7 @@ def check_answer(
                     f'The number "{n.raw}" matches {uncited[0]}, which this sentence does not cite.'
                 )
                 continue
-            where = ", ".join([f"c:{i}" for i in sent_ids] + sent_refs) or "the cited sources"
+            where = ", ".join(sent_srcs + sent_refs) or "the cited sources"
             result.errors.append(f'The number "{n.raw}" does not appear in {where}.')
     result.passed = not result.errors
     return result
