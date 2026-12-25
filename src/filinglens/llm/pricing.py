@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -52,6 +53,9 @@ class TaskConfig(BaseModel):
     prompt_version: str
     effort: str | None = None  # low | medium | high | xhigh | max
     max_tokens: int = Field(default=4000, gt=0)
+    # "disabled" turns thinking off (Haiku 5.5 allows it at effort high or below); None keeps
+    # the model's default (adaptive).
+    thinking: Literal["disabled"] | None = None
 
 
 class LlmConfig(BaseModel):

@@ -132,3 +132,76 @@ under its own running title. When a required item is shorter than 2,000 characte
 splitter takes the longest span from a "Management's discussion and analysis" title line to
 the next end marker ("Management's report on internal control", auditor's report or
 income statement). Sections record `method = heading | fallback`.
+
+## D-022: The fiscal calendar is built from reported periods, in Python (phase 2)
+`ref.fiscal_calendar` comes from each company's own XBRL facts: the end of the latest
+full-year period in every 10-K is a fiscal-year end, the end of the latest quarter in every
+10-Q a quarter end. This handles 52/53-week years (Apple, J&J) without rules per company.
+The table is built by `filinglens.pipeline.xbrl` (unit-testable, one place for the fiscal-year
+rule) rather than in dbt, and dbt reads it as a source. Dates outside the reported calendar
+fall back to the nominal `fiscalYearEnd` from the submissions API, with a week of slack.
+Facts get `fiscal_period` FY or Q1-Q4 only when their period matches a reported one;
+year-to-date and other lengths keep the fiscal year with `fiscal_period = NULL`.
+
+## D-023: Company facts are reloaded in full per company (phase 2)
+The company-facts JSON holds a company's entire XBRL history, so each refresh replaces that
+company's calendar and facts in one transaction (delete, then COPY), after deduplicating in
+Python. Simpler than upserts and still idempotent; about 3 seconds for the 10 dev companies
+(145,000 facts after dedupe). One bronze copy is kept per company per day.
+
+## D-024: Metric definitions and their limits (phase 2)
+- Margins are fractions of **total** revenue. Walmart reports margins on net sales, so its
+  gross margin in FilingLens (24.0%) differs from its own "gross profit rate" (24.2%).
+- Gross profit is the reported `GrossProfit`, else net sales minus cost of sales (Amazon,
+  Alphabet, Meta, Walmart). Net sales come from `sales_revenue` in the concept map, which puts
+  `RevenueFromContractWithCustomerExcludingAssessedTax` before `Revenues`; this reproduces
+  Walmart's own gross profit figure.
+- Metrics a company doesn't report stay NULL rather than being approximated: operating
+  income for J&J (since 2014), JPMorgan and ExxonMobil, gross profit for banks.
+- Year-over-year changes come from the gold table. The change across a window of 3 or more
+  years is a subtraction in `copilot/numbers.py` (code, not the LLM).
+
+## D-025: The semantic layer defines the metric names; the API queries gold directly (phase 2)
+The MetricFlow semantic model (dbt 1.12's spec, on `gold.fct_financials_annual`) defines
+revenue, gross_profit, operating_income, net_income, gross_margin, operating_margin,
+net_margin and revenue_growth_yoy. The router may only choose those names, but the API runs
+fixed parameterized SQL on `gold.fct_financials` instead of calling MetricFlow at request time
+(no extra service, no query compilation per question). An integration test runs `mf query`
+and checks it returns the same numbers as gold, and a unit test checks the router's metric
+list equals the semantic layer's. The time dimension is January 1 of the fiscal year's name,
+since period-end dates can't serve (J&J's FY2022 and FY2023 both end in calendar 2023).
+
+## D-026: ref.company is a dbt snapshot of silver.companies (phase 2)
+Check strategy on ticker, name, SIC, fiscal year end, role and successor, with hard deletes
+invalidated; `valid_from`/`valid_to` via `snapshot_meta_column_names`, and a view adds
+`is_current`. History starts with the first snapshot: the SEC's `formerNames` are kept in
+`silver.companies.former_names` but not back-filled into SCD2 rows. The snapshot runs with
+every `dbt build` (daily, in `xbrl_refresh`).
+
+## D-027: Router details (phase 2)
+`claude-haiku-5-5` with structured output, effort low and thinking disabled (allowed at
+effort high or below), about $0.0002 per question. The JSON schema lists the known tickers,
+metric names and 10-K items as enums, so the reply always parses and can't invent a company
+or metric. Two fields beyond the plan: `last_n_years` ("over the last 3 fiscal years"; the
+router can't know which year is latest) and `items`. Item filters are hints: if fewer than 6
+chunks match, search tops up from all items. If the router fails (API error, refusal,
+truncation, bad JSON), the phase-1 rule-based scope and the text route take over; a budget
+refusal is not swallowed. Fact ids carry the ticker (`f:MSFT:revenue:FY2026`, not the plan's
+`f:revenue:FY2026`) so multi-company answers stay unambiguous.
+
+## D-028: The guard matches numbers by value and precision (phase 2)
+A number in the answer passes if it matches a fact cited in its sentence (or anywhere in the
+answer) within half of its last written digit: "$331.8 billion" and "$332 billion" match
+331,839,000,000; "46.8%" matches 46.78%; "116 basis points" matches 1.16 points. A percent
+never matches a percentage-point change. Text numbers still have to appear word for word in a
+cited chunk. Dates ("year ended June 30, 2026") and bare years are labels, not facts: the
+first e2e run had 9 retries, all from the model restating fiscal period dates.
+
+## D-029: dbt runs in-process, schemas named exactly (phase 2)
+`filinglens dbt <args>` runs dbtRunner with the connection derived from `DATABASE_URL`
+(password in a `DBT_ENV_SECRET_` variable, which dbt scrubs from logs) and anonymous usage
+stats off. `generate_schema_name` returns the configured schema as is (`gold`, `ref`) instead
+of dbt's `<target>_<custom>`: there is one database per environment. Staging and the metric
+picker are ephemeral, so the only dbt objects are in `gold` and `ref`. Write-Audit-Publish
+(building into `audit` first) arrives in phase 3; until then `xbrl_refresh` runs `dbt build`
+straight into gold and fails the task if any test fails.

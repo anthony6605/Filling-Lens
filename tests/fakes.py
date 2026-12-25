@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from types import SimpleNamespace
 
@@ -58,3 +59,17 @@ class FakeSdk:
             ),
             stop_reason=self.stop_reason,
         )
+
+
+def route_reply(route, tickers, *, metrics=(), fiscal_years=(), last_n_years=None, items=()):
+    """The router's structured-output JSON, as the API would return it."""
+    return json.dumps(
+        {
+            "route": route,
+            "tickers": list(tickers),
+            "fiscal_years": list(fiscal_years),
+            "last_n_years": last_n_years,
+            "metrics": list(metrics),
+            "items": list(items),
+        }
+    )

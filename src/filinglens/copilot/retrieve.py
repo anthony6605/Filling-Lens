@@ -91,16 +91,14 @@ def search(
                 years = [latest] if latest else []
             if not years:
                 continue
-            rows = conn.execute(
-                _SEARCH_SQL,
-                {
-                    "q": q,
-                    "ciks": list(company.ciks),
-                    "years": years,
-                    "items": list(scope.items) or None,
-                    "k": candidates,
-                },
-            ).fetchall()
+            params = {"q": q, "ciks": list(company.ciks), "years": years, "k": candidates}
+            rows = conn.execute(_SEARCH_SQL, {**params, "items": list(scope.items) or None})
+            rows = rows.fetchall()
+            if scope.items and len(rows) < k_per_company:
+                # the item filter is a hint from the router: top up from all items
+                seen = {r["chunk_id"] for r in rows}
+                more = conn.execute(_SEARCH_SQL, {**params, "items": None}).fetchall()
+                rows += [r for r in more if r["chunk_id"] not in seen]
             for r in rows[:k_per_company]:
                 results.append(
                     RetrievedChunk(

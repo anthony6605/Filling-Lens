@@ -6,10 +6,10 @@ A 10-K is often 100+ pages, and finding what changed since last year takes hours
 ingests 10-K, 10-Q and 8-K filings for large US companies straight from SEC EDGAR. It answers
 questions with cited sources, writes "what changed" reports, and sends alerts.
 
-> **Status: phase 1 (thin slice).** The latest 10-K of each of 10 companies is downloaded from
-> EDGAR, split into Items, embedded, and searchable. `POST /ask` answers text questions with
-> citations that link to the exact section on sec.gov. No numbers from XBRL yet (phase 2).
-> See [Roadmap](#roadmap).
+> **Status: phase 2 (numbers and the company model).** The latest 10-K of each of 10 companies
+> is searchable, and their XBRL financial data feeds a dbt gold layer with a semantic layer.
+> `POST /ask` routes each question to numbers (SQL), text (filing excerpts) or both, and checks
+> every number in the answer against its source. See [Roadmap](#roadmap).
 
 ## Core design rules
 
@@ -59,18 +59,25 @@ make up           # builds and starts everything, waits until healthy
 make test         # lint-free unit tests + integration tests against the compose Postgres
 make airflow-smoke  # runs the healthcheck DAG inside Airflow
 make ingest       # latest 10-K for the 10 dev companies: about 20 SEC requests, no LLM cost
+make xbrl         # XBRL company facts: about 11 SEC requests, no LLM cost
+make dbt-build    # gold.fct_financials, ref.company (SCD2), semantic layer checks
 ```
 
-Ask a question (needs `ANTHROPIC_API_KEY` in `.env`; about $0.013 per new answer, repeats are
+Ask a question (needs `ANTHROPIC_API_KEY` in `.env`; about $0.011 per new answer, repeats are
 served from the LLM cache for free):
 
 ```bash
-curl -s -X POST localhost:8020/ask -H 'Content-Type: application/json' \
-  -d '{"question": "What does Apple say about supply-chain risk in its latest 10-K?"}'
+curl -s -X POST localhost:8020/ask -H 'Content-Type: application/json' -d '{"question":
+  "How did Microsoft'"'"'s operating margin change over the last 3 fiscal years and what did management say about it?"}'
 ```
 
-The response has the answer, `verified` (the guard's verdict), the companies and fiscal years
-it used, the cost, and one citation per chunk with a link to the section on sec.gov.
+The response has the answer, its `route`, `verified` (the guard's verdict), the companies,
+fiscal years and metrics it used, every number given to the model (`numbers`), the cost, and
+citations: `f:...` for numbers (with a link to the filing) and `c:...` for filing excerpts
+(with a link to the section on sec.gov).
+
+In Airflow, `edgar_poll` (hourly) → `filings_download` → `filings_process` keep the filings
+current, and `xbrl_refresh` (daily) reloads the facts and runs `dbt build`.
 
 | Service | URL |
 |---|---|
@@ -85,7 +92,7 @@ Ports are set in `.env`. `make help` lists all commands.
 ## Tech stack
 
 Python 3.12 · uv · ruff · pytest · Airflow 3.4 · PostgreSQL 16 + pgvector · RustFS (S3 API) ·
-dbt + MetricFlow (phase 2) · sentence-transformers `bge-small-en-v1.5` (phase 1) ·
+dbt-core 1.12 + dbt-postgres + MetricFlow · sentence-transformers `bge-small-en-v1.5` ·
 Claude API: `claude-haiku-5-5` for routing and extraction, `claude-sonnet-5-6` for answers ·
 FastAPI · Streamlit · GitHub Actions.
 
@@ -97,7 +104,7 @@ src/filinglens/
   edgar/ storage/ parse/ embed/ llm/ extract/ changes/ copilot/ alerts/
   db/          migrations (numbered .sql) and connection helpers
 dags/          Airflow DAGs
-transform/     dbt project (phase 2)
+transform/     dbt project: seeds (concept map), snapshots (ref.company), models (gold), tests
 app/           api.py (FastAPI), dashboard.py (Streamlit)
 evals/         question set and eval runner (phase 1+)
 tests/         unit/ and integration/
@@ -111,8 +118,8 @@ docs/          DECISIONS.md, DATA_MODEL.md
 |---|---|---|
 | 0 | Scaffold: compose stack, schema, CI | **done** |
 | 1 | Thin slice: latest 10-K for 10 companies → sections → embeddings → cited text answers | **done** |
-| 2 | XBRL numbers, company model (SCD2), dbt gold, semantic layer, router, number guard | next |
-| 3 | 3 years of 10-Ks, risk extraction, change detector, Write-Audit-Publish | |
+| 2 | XBRL numbers, company model (SCD2), dbt gold, semantic layer, router, number guard | **done** |
+| 3 | 3 years of 10-Ks, risk extraction, change detector, Write-Audit-Publish | next |
 | 4 | Dashboard, alerts, full API, feedback | |
 | 5 | 40+ evals, CI eval gate, 50 companies, cost and latency report | |
 | 6 | Optional: Terraform on AWS | |
@@ -221,3 +228,103 @@ phases to compare against. Total Claude spend in phase 1, including development:
   doesn't build them.
 - Airflow logs a harmless `No module named 'pendulum'` traceback when it starts a FilingLens
   task: it checks whether the isolated virtualenv has Airflow's date library.
+
+## Phase 2: how it works
+
+1. **XBRL facts** (`xbrl_refresh`, daily, or `make xbrl`): downloads each company's
+   company-facts JSON (one bronze copy per day) and reloads `silver.financial_facts`: 145,250
+   facts after removing the 47% that repeat in later filings (the most recently filed value
+   wins, so restatements replace originals).
+2. **Fiscal calendar**: `ref.fiscal_calendar` is built from the periods each company reported
+   (a 10-K's period end is a fiscal-year end, a 10-Q's a quarter end), which handles June
+   (Microsoft), September 52/53-week (Apple), January (Walmart, NVIDIA) and
+   Sunday-nearest-December-31 (J&J) years. Every fact is labelled from its own dates, never
+   from the SEC's `fy` field, which names the filing that repeated it.
+3. **dbt** (`make dbt-build`): a seed maps each metric to XBRL concepts in priority order
+   (companies tag revenue four different ways); `gold.fct_financials` picks one value per
+   company, period and metric and computes margins, growth and margin changes;
+   `ref.company` is an SCD2 snapshot of the company list. 19 dbt data tests, including accounting
+   sanity checks (gross profit ≤ revenue, a quarter ≤ its year).
+4. **Semantic layer**: MetricFlow metrics (revenue, gross/operating/net margin, revenue
+   growth, ...) on `gold.fct_financials_annual`. These names are the only metrics the router
+   may choose.
+5. **Router**: `claude-haiku-5-5` with structured output picks the route (numbers, text, both,
+   out of scope), companies, years, metrics and 10-K items. About $0.0002 per question; if it
+   fails, the phase-1 rule-based scope takes over.
+6. **Numbers**: fixed, parameterized SQL on `gold.fct_financials`. Each fact gets an id like
+   `f:MSFT:operating_margin:FY2026`; year-over-year and multi-year changes are given as facts
+   too, so the model never has to compute one.
+7. **Guard**: every number in the answer must match a cited fact (by value, allowing
+   "$331.8 billion" for 331,839 million) or appear word for word in a cited excerpt.
+
+## Phase 2: what was tested
+
+**Tested**
+- 202 tests in total (unit + integration), all passing; ruff clean.
+- Unit:
+  - fiscal calendars from real company-facts fixtures (MSFT, AAPL, WMT, JNJ): June years,
+    52/53-week years, January year ends, J&J's years ending January 1-3, quarters after the
+    last 10-K, standalone Q4 values, dates before XBRL
+  - labels come from period dates, not the filing; dedupe keeps the latest filing
+    (restatements win), including instant facts
+  - the guard's number matching: formats ($331.8 billion, $331,839 million, 46.8%,
+    116 basis points), rounding, signs, percent vs percentage points, uncited facts, dates
+  - the router: schema rules for structured output, fallbacks (API error, bad JSON, refusal,
+    truncation), budget refusals passed through, request parameters overriding detection
+  - the router's metric names equal the semantic layer's
+- Integration, against a throwaway Postgres database:
+  - load the fixtures, run `dbt build` (seeds, snapshot, models, all dbt tests)
+  - gold matches the 10-K income statements: Microsoft FY2026 revenue 331,839, operating
+    income 155,237, operating margin 46.78%, growth 17.79% (the 10-K says 18%); Walmart's
+    derived gross profit equals its reported 171,018; J&J's missing operating income stays
+    NULL
+  - reloading facts does not duplicate them
+  - SCD2: a company rename closes the old `ref.company` row and opens a current one
+  - `mf query` returns the same revenue, operating margin and growth as gold
+  - a "both" answer cites facts and passes the guard; an out-of-scope question makes no
+    answer call
+- Against the real services (all from cached SEC copies after the first download, 11
+  requests): facts for all 11 CIKs (10 companies plus Exxon's predecessor)
+  loaded; `dbt build` passes (25 nodes, 19 data tests) on the real data; MetricFlow validates against the
+  warehouse.
+- Evals on 31 questions (15 text from phase 1, plus 10 numbers, 3 both, 3 out of scope).
+  Expected numbers were computed from the figures printed in each 10-K, not from FilingLens.
+
+| Metric | Result |
+|---|---|
+| Router: route / companies / metrics correct | 31/31, 31/31, 13/13 (no fallbacks), $0.006 |
+| Number queries return the 10-K value (given the right inputs) | 14/14 |
+| Answers state the expected number and pass the guard | 13/13 |
+| Out-of-scope questions declined without an answer call | 3/3 |
+| Answers passing the guard | 28/28 |
+| Citations valid and from the expected Item (text, both) | 18/18 |
+| Expected key facts in the answer (text, both) | 89.8% |
+| Retry rate | 32% on the first run, 0% after the guard fix (see below) |
+| Cost per answer | $0.011 (whole run $0.31, including the retries) |
+| Latency p50 / max | 3.5 s / 10.4 s |
+
+The first e2e run needed a guard retry for 9 of 28 answers. None was a wrong number: the model
+restated fiscal period dates ("year ended June 30, 2026") and the guard took the day as a
+fact. The guard now skips dates (D-028); replaying the same answers from the cache gives no
+retries. Reports: `evals/reports/2026-12-25-*.md`. Total Claude spend so far (phases 1 and 2,
+from `ops.llm_calls`): $0.55.
+
+**Not tested yet, and known limits**
+- Only full-year numbers are offered to the copilot; quarterly rows exist in gold (FY, Q1-Q3)
+  but the numbers route asks for fiscal years only.
+- Margins use total revenue, so they can differ from a company's own definition (Walmart
+  reports margins on net sales: 24.2% gross profit rate vs 24.0% here). See D-024.
+- Metrics outside the concept map (EPS, segment revenue, cash flow) are answered from the
+  filing text, if at all.
+- ExxonMobil's new holding-company CIK has only 10-Qs so far; its full-year numbers come from
+  the predecessor CIK until it files a 10-K.
+- SCD2 history starts with the first snapshot; earlier renames (the SEC's former names) are
+  not back-filled.
+- No Write-Audit-Publish yet: `dbt build` writes gold directly and fails the DAG task on a
+  failing test (phase 3).
+- Key facts are still checked by substring match (q09, q10, q14 lose points for wording).
+- The images still aren't built in CI. They were rebuilt locally: `xbrl_refresh` runs inside
+  Airflow (`airflow dags test`: 145,250 facts, then `dbt build` 25/25 in 11 s), and the
+  rebuilt API container answers the Microsoft question above with route `both`, 7 numbers,
+  3 MD&A citations and `verified: true`.
+

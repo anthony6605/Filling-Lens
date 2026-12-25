@@ -1,0 +1,24 @@
+seeds:
+  - name: concept_map
+    description: >
+      Metric -> XBRL concepts in priority order. Companies tag the same line item with
+      different concepts (Revenues vs RevenueFromContractWithCustomerExcludingAssessedTax), and
+      change concepts over the years. For each company and period the highest-priority concept
+      with a value wins. sales_revenue is only used to derive gross profit for companies that
+      don't report it (gross profit = net sales - cost of sales, as Walmart defines it).
+    config:
+      column_types:
+        metric: text
+        concept: text
+        priority: integer
+    columns:
+      - name: metric
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [revenue, sales_revenue, cost_of_revenue, gross_profit, operating_income, net_income]
+      - name: concept
+        data_tests: [not_null]
+      - name: priority
+        data_tests: [not_null]

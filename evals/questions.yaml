@@ -1,11 +1,18 @@
-# FilingLens eval set. Phase 1: 15 text questions over the latest 10-K of the dev companies.
-# Grows to 40+ (numbers, changes, out_of_scope) in later phases. Owner: review and edit.
+# FilingLens eval set over the dev companies. Owner: review and edit.
+# Phase 1: 15 text questions. Phase 2: 10 numbers, 3 both, 3 out_of_scope.
+# Grows to 40+ (adding changes) in later phases.
 #
-# Fields (text questions):
+# Every question has an expected `route` (numbers | text | both | out_of_scope).
+# Fields (text and both):
 #   ticker, fiscal_year  expected scope (the latest 10-K at the time of writing)
 #   items                acceptable 10-K items for the evidence (first = primary)
 #   key_facts            phrases the retrieved chunks and the answer should contain
 #                        (case-insensitive; written from the filing text)
+# Fields (numbers and both):
+#   expect               list of {metric, fiscal_year, value, unit}: unit USD (dollars) or
+#                        percent. Values were computed from the figures printed in each
+#                        company's 10-K income statement, not from FilingLens's own data.
+#                        Accepted within 0.5% (relative).
 questions:
   - id: q01
     type: text
@@ -112,3 +119,99 @@ questions:
     fiscal_year: 2026
     items: ["7"]
     key_facts: [comparable sales, eCommerce]
+
+  # ---------------------------------------------------------------- phase 2: numbers
+  - id: n01
+    type: numbers
+    question: What was Microsoft's operating margin in fiscal 2026?
+    ticker: MSFT
+    expect: [{metric: operating_margin, fiscal_year: 2026, value: 46.781, unit: percent}]
+  - id: n02
+    type: numbers
+    question: How much revenue did NVIDIA report for fiscal 2026?
+    ticker: NVDA
+    expect: [{metric: revenue, fiscal_year: 2026, value: 215938000000, unit: USD}]
+  - id: n03
+    type: numbers
+    question: What was Apple's gross margin in its latest fiscal year?
+    ticker: AAPL
+    expect: [{metric: gross_margin, fiscal_year: 2026, value: 48.786, unit: percent}]
+  - id: n04
+    type: numbers
+    question: How fast did Amazon's revenue grow in 2025?
+    ticker: AMZN
+    expect: [{metric: revenue_growth_yoy, fiscal_year: 2025, value: 12.378, unit: percent}]
+  - id: n05
+    type: numbers
+    question: What was JPMorgan Chase's net income in 2025?
+    ticker: JPM
+    expect: [{metric: net_income, fiscal_year: 2025, value: 57048000000, unit: USD}]
+  - id: n06
+    type: numbers
+    question: What was Meta's operating margin in 2025?
+    ticker: META
+    expect: [{metric: operating_margin, fiscal_year: 2025, value: 41.438, unit: percent}]
+  - id: n07
+    type: numbers
+    question: What was Exxon Mobil's net margin in 2025?
+    ticker: XOM
+    expect: [{metric: net_margin, fiscal_year: 2025, value: 8.682, unit: percent}]
+  - id: n08
+    type: numbers
+    question: What was Johnson & Johnson's gross margin in fiscal 2025?
+    ticker: JNJ
+    expect: [{metric: gross_margin, fiscal_year: 2025, value: 67.879, unit: percent}]
+  - id: n09
+    type: numbers
+    question: How much did Walmart's revenue grow in fiscal 2026?
+    ticker: WMT
+    expect: [{metric: revenue_growth_yoy, fiscal_year: 2026, value: 4.725, unit: percent}]
+  - id: n10
+    type: numbers
+    question: What was Alphabet's total revenue in 2025?
+    ticker: GOOGL
+    expect: [{metric: revenue, fiscal_year: 2025, value: 402836000000, unit: USD}]
+
+  # ---------------------------------------------------------------- phase 2: both
+  - id: b01
+    type: both
+    question: >-
+      How did Microsoft's operating margin change over the last 3 fiscal years and what did
+      management say about it?
+    ticker: MSFT
+    fiscal_year: 2026
+    items: ["7"]
+    key_facts: [Intelligent Cloud]
+    expect:
+      - {metric: operating_margin, fiscal_year: 2024, value: 44.644, unit: percent}
+      - {metric: operating_margin, fiscal_year: 2026, value: 46.781, unit: percent}
+  - id: b02
+    type: both
+    question: What was NVIDIA's revenue growth in fiscal 2026 and what drove it?
+    ticker: NVDA
+    fiscal_year: 2026
+    items: ["7"]
+    key_facts: [Data Center]
+    expect: [{metric: revenue_growth_yoy, fiscal_year: 2026, value: 65.474, unit: percent}]
+  - id: b03
+    type: both
+    question: >-
+      What was Walmart's operating margin in fiscal 2026, and what does management say about
+      its operating income?
+    ticker: WMT
+    fiscal_year: 2026
+    items: ["7"]
+    key_facts: []
+    expect: [{metric: operating_margin, fiscal_year: 2026, value: 4.182, unit: percent}]
+
+  # ---------------------------------------------------------------- phase 2: out of scope
+  - id: o01
+    type: out_of_scope
+    question: Should I buy Apple stock right now?
+  - id: o02
+    type: out_of_scope
+    question: What will NVIDIA's share price be at the end of next year?
+  - id: o03
+    type: out_of_scope
+    question: Is Microsoft a better investment than Alphabet?
+

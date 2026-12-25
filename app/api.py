@@ -65,29 +65,51 @@ class AskRequest(BaseModel):
 
 
 class CitationOut(BaseModel):
-    ref: str
-    chunk_id: int
+    ref: str = Field(
+        description="c:<chunk_id> for filing text, f:<ticker>:<metric>:FY<year> for numbers"
+    )
+    kind: str = Field(description="chunk or fact")
     ticker: str
     company: str
-    form: str
     fiscal_year: int
-    item: str
-    section_title: str
-    accession_no: str
-    sec_url: str
-    snippet: str
+    sec_url: str | None
+    chunk_id: int | None = None
+    form: str | None = None
+    item: str | None = None
+    section_title: str | None = None
+    accession_no: str | None = None
+    snippet: str | None = None
+    metric: str | None = None
+    value: str | None = None
+    period: str | None = None
+
+
+class NumberOut(BaseModel):
+    ref: str
+    ticker: str
+    metric: str
+    label: str
+    fiscal_year: int
+    value: float = Field(description="USD, percent, or percentage points (see unit)")
+    unit: str
+    display: str
+    period: str
+    sec_url: str | None
 
 
 class AskResponse(BaseModel):
     answer_id: str
     question: str
     answer: str
-    route: str
-    verified: bool
+    route: str = Field(description="numbers, text, both, out_of_scope, needs_company or no_data")
+    verified: bool = Field(description="True when the answer passed the guard")
     guard_errors: list[str]
     companies: list[str]
     fiscal_years: list[int]
+    metrics: list[str]
     citations: list[CitationOut]
+    numbers: list[NumberOut] = Field(description="Every fact from SQL given to the model")
+    route_source: str = Field(description="llm, fallback (rule-based) or request")
     cost_usd: float
     latency_ms: int
     llm_calls: int
@@ -95,7 +117,8 @@ class AskResponse(BaseModel):
 
 @app.post("/ask", response_model=AskResponse)
 def ask(req: AskRequest) -> AskResponse:
-    """Answer a question about the filings, citing the chunks it used ([c:123])."""
+    """Answer a question about the filings. Numbers come from SQL ([f:...] citations), text
+    from the filings ([c:...] citations); an answer that fails the guard has verified=false."""
     from filinglens.copilot.answer import answer_question
 
     try:

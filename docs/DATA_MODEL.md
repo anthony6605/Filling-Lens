@@ -7,8 +7,8 @@ One PostgreSQL 16 database with pgvector. Schemas:
 | `bronze` | migrations | `filing_manifest`: one row per filing (accession number), with download status |
 | `silver` | migrations | `companies`, `filing_sections`, `chunks` (+ embeddings), `financial_facts`, `risk_factors` |
 | `audit` | pipeline / dbt | staging copies of new data, checked before publishing (Write-Audit-Publish) |
-| `gold` | dbt | `fct_financials`, `fct_risk_profile`, `mart_filing_changes`, `mart_company_snapshot` |
-| `ref` | dbt | `company` (SCD2 snapshot), `fiscal_calendar`, `concept_map` |
+| `gold` | dbt | `fct_financials`, `fct_financials_annual`, `metricflow_time_spine` (phase 2); `fct_risk_profile`, `mart_filing_changes`, `mart_company_snapshot` (later) |
+| `ref` | dbt / pipeline | `company_snapshot` + `company` view (SCD2, dbt), `concept_map` (dbt seed), `fiscal_calendar` (pipeline) |
 | `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `pipeline_runs`, `rate_limits`, `schema_migrations` |
 
 Raw files live in object storage, not in Postgres:
@@ -24,6 +24,30 @@ Raw files live in object storage, not in Postgres:
 | `silver.chunks` | (`section_id`, `ordinal`) | filter columns (`cik`, `fiscal_year`, `fiscal_period`, `form`, `item`, `accession_no`) are copied in so vector search filters before ranking |
 | `silver.financial_facts` | (`cik`, `concept`, `unit`, `period_start`, `period_end`) | `NULLS NOT DISTINCT`, so instant facts (no `period_start`) dedupe too; the most recently filed value wins |
 
+| `ref.fiscal_calendar` | (`cik`, `fiscal_year`, `fiscal_period`) | rebuilt per company with its facts |
+| `gold.fct_financials` | (`cik`, `fiscal_year`, `fiscal_period`) | tested unique by dbt |
+
+## Fiscal periods (phase 2)
+
+`ref.fiscal_calendar` lists the periods each company reported: FY rows from 10-Ks, Q1-Q3
+from 10-Qs, with exact start and end dates. A fiscal year is named for the calendar year it
+ends in, except that a year ending January 1-7 belongs to the year before (J&J's year ending
+2023-01-01 is FY2022). `silver.financial_facts.fiscal_year` and `fiscal_period` are derived
+from each fact's own dates, never from the SEC's `fy`/`fp` fields, which describe the filing
+that repeated the value. `fiscal_period` is FY, Q1-Q4 (Q4 only for standalone fourth-quarter
+values) or NULL (year-to-date and other lengths).
+
+## Financial metrics (phase 2)
+
+`ref.concept_map` (a dbt seed) lists, per metric, the XBRL concepts in priority order. For each
+company and period, `gold.fct_financials` takes the highest-priority concept with a value, then
+computes margins (fractions of total revenue), year-over-year growth (fractions) and margin
+changes (percentage points). `lineage` (jsonb) records the concept and filing behind each
+metric. Metrics a company doesn't report are NULL. See D-024.
+
+The semantic layer (MetricFlow, `transform/models/marts/fct_financials.yml`) is defined on
+`gold.fct_financials_annual`; its metric names are the only ones the router can choose.
+
 ## Companies and CIKs
 
 `silver.companies` has one row per filer CIK, refreshed from the submissions API. A ticker
@@ -34,6 +58,8 @@ filer; search filters on all CIKs of a ticker.
 ## Indexes
 
 - `silver.chunks`: HNSW on `embedding` (cosine) and a b-tree on (`cik`, `fiscal_year`).
+- `silver.financial_facts`: (`cik`, `fiscal_year`, `concept`) and a partial index on
+  (`cik`, `fiscal_period`, `fiscal_year`) for labelled facts.
 - `bronze.filing_manifest`: (`cik`, `form`, `filed_at desc`) and `status`.
 - Search sets `hnsw.iterative_scan = strict_order` so filtered HNSW scans still return k rows.
 
@@ -42,4 +68,5 @@ filer; search filters on all CIKs of a ticker.
 `silver.chunks.embedding` is `vector(384)` to match the default model `BAAI/bge-small-en-v1.5`.
 Changing to a model with another dimension needs a new migration and a re-embed.
 
-The source of truth is `src/filinglens/db/migrations/`.
+The source of truth is `src/filinglens/db/migrations/` for tables the pipeline owns and
+`transform/` (dbt) for `gold` and the dbt-owned `ref` objects.

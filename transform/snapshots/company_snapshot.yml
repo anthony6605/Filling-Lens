@@ -1,0 +1,15 @@
+snapshots:
+  - name: company_snapshot
+    description: >
+      SCD Type 2 history of silver.companies. A new row starts whenever a company's ticker,
+      name, SIC code, fiscal year end or role changes; valid_to is NULL on the current row.
+      ref.company (a view) adds is_current.
+    relation: source('silver', 'companies')
+    config:
+      unique_key: cik
+      strategy: check
+      check_cols: [ticker, name, sic, fiscal_year_end, role, successor_cik]
+      hard_deletes: invalidate
+      snapshot_meta_column_names:
+        dbt_valid_from: valid_from
+        dbt_valid_to: valid_to

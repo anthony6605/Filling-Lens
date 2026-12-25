@@ -1,0 +1,14 @@
+# Connection settings come from the environment; `filinglens dbt` derives them from DATABASE_URL.
+# The password variable uses dbt's DBT_ENV_SECRET_ prefix, so dbt scrubs it from logs.
+filinglens:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('FILINGLENS_DB_HOST') }}"
+      port: "{{ env_var('FILINGLENS_DB_PORT') | as_number }}"
+      user: "{{ env_var('FILINGLENS_DB_USER') }}"
+      password: "{{ env_var('DBT_ENV_SECRET_FILINGLENS_DB_PASSWORD') }}"
+      dbname: "{{ env_var('FILINGLENS_DB_NAME') }}"
+      schema: gold
+      threads: 4
