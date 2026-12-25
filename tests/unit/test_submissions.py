@@ -3,7 +3,13 @@ from datetime import date
 
 import pytest
 
-from filinglens.edgar.submissions import Submissions, fiscal_year_for, pad_cik, resolve_ciks
+from filinglens.edgar.submissions import (
+    Submissions,
+    fiscal_quarter_for,
+    fiscal_year_for,
+    pad_cik,
+    resolve_ciks,
+)
 
 
 class FakeFetched:
@@ -107,3 +113,20 @@ def test_document_url():
 )
 def test_fiscal_year_for(report, fye, expected):
     assert fiscal_year_for(report, fye) == expected
+
+
+@pytest.mark.parametrize(
+    ("report_date", "fye", "expected"),
+    [
+        ("2025-12-27", "0926", (2026, "Q1")),  # Apple: fiscal year ends late September
+        ("2026-06-27", "0926", (2026, "Q3")),
+        ("2026-09-30", "0630", (2027, "Q1")),  # Microsoft: June
+        ("2026-03-31", "0630", (2026, "Q3")),
+        ("2026-04-26", "0125", (2027, "Q1")),  # NVIDIA: late January
+        ("2026-10-25", "0125", (2027, "Q3")),
+        ("2026-06-30", "1231", (2026, "Q2")),  # calendar year
+        ("2026-09-27", "1228", (2026, "Q3")),  # J&J: 52/53-week year near Dec 31
+    ],
+)
+def test_fiscal_quarter_for(report_date, fye, expected):
+    assert fiscal_quarter_for(date.fromisoformat(report_date), fye) == expected

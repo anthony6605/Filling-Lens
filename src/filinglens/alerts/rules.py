@@ -34,7 +34,8 @@ class AlertConfig:
     def load(cls) -> AlertConfig:
         raw = load_yaml("alerts.yaml")
         pipeline = load_yaml("pipeline.yaml")
-        return cls.from_dict(raw, wait_forms=pipeline.get("download_forms", ["10-K"]))
+        # What-changed reports exist for the forms whose risk factors are extracted (10-K).
+        return cls.from_dict(raw, wait_forms=pipeline.get("extract_risk_forms", ["10-K"]))
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any], *, wait_forms=("10-K",)) -> AlertConfig:

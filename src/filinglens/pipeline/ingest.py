@@ -19,11 +19,17 @@ from psycopg.types.json import Jsonb
 
 from filinglens.config import load_predecessor_ciks, load_tickers, load_yaml
 from filinglens.edgar.client import EdgarClient
-from filinglens.edgar.submissions import Filing, Submissions, fiscal_year_for, resolve_ciks
+from filinglens.edgar.submissions import (
+    Filing,
+    Submissions,
+    fiscal_quarter_for,
+    fiscal_year_for,
+    resolve_ciks,
+)
 from filinglens.embed.embedder import Embedder
 from filinglens.parse.chunking import chunk_text, clean_text, repeated_noise_lines
-from filinglens.parse.html_to_text import find_item_anchors, html_to_text
-from filinglens.parse.sections import split_10k
+from filinglens.parse.html_to_text import find_item_anchors, find_item_anchors_10q, html_to_text
+from filinglens.parse.sections import item_label, split_filing
 from filinglens.storage.object_store import ObjectStore
 
 log = logging.getLogger(__name__)
@@ -31,6 +37,22 @@ log = logging.getLogger(__name__)
 
 def pipeline_config() -> dict[str, Any]:
     return load_yaml("pipeline.yaml")
+
+
+def is_quarterly(form: str) -> bool:
+    return form.startswith("10-Q")
+
+
+def required_items(cfg: dict[str, Any], form: str) -> list[str]:
+    return list(cfg["required_10q_items" if is_quarterly(form) else "required_10k_items"])
+
+
+def embed_items(cfg: dict[str, Any], form: str) -> set[str]:
+    return set(cfg["embed_items_10q" if is_quarterly(form) else "embed_items"])
+
+
+def extracts_risks(cfg: dict[str, Any], form: str) -> bool:
+    return form in cfg.get("extract_risk_forms", ["10-K"])
 
 
 @dataclass
@@ -123,13 +145,16 @@ def list_filings(conn: psycopg.Connection, client: EdgarClient) -> StepResult:
     """Add new filings of the configured forms to bronze.filing_manifest (status 'listed')."""
     cfg = pipeline_config()
     list_forms = set(cfg["list_forms"])
-    want_annual = int(cfg["annual_reports"])
+    want = {"10-K": int(cfg["annual_reports"]), "10-Q": int(cfg.get("quarterly_reports", 0))}
     result = StepResult()
     for s in sync_companies(conn, client):
         filings: dict[str, Filing] = {f.accession_no: f for f in s.filings(list_forms)}
-        # Older 10-Ks may sit beyond the "recent" block (e.g. banks that file many prospectuses).
-        for f in s.filings({"10-K"}, limit=want_annual):
-            filings.setdefault(f.accession_no, f)
+        # Older reports may sit beyond the "recent" block (e.g. banks that file many
+        # prospectuses).
+        for form, n in want.items():
+            if n and form in list_forms:
+                for f in s.filings({form}, limit=n):
+                    filings.setdefault(f.accession_no, f)
         for f in filings.values():
             result.rows_in += 1
             cur = conn.execute(
@@ -161,7 +186,7 @@ WITH ranked AS (
 )
 SELECT accession_no, cik, form, filed_at, report_date, primary_doc, items
 FROM ranked
-WHERE rn <= %(keep)s AND status = 'listed'
+WHERE rn <= CASE WHEN form = '10-Q' THEN %(keep_q)s ELSE %(keep)s END AND status = 'listed'
 ORDER BY filed_at
 """
 
@@ -170,12 +195,27 @@ def bronze_key(f: Filing) -> str:
     return f"bronze/filings/{f.cik}/{f.accession_no}/{f.primary_doc}"
 
 
+def _download_params(cfg: dict) -> dict:
+    return {
+        "forms": cfg["download_forms"],
+        "keep": int(cfg["annual_reports"]),
+        "keep_q": int(cfg.get("quarterly_reports", 0)),
+    }
+
+
+def pending_downloads(conn: psycopg.Connection) -> int:
+    """Listed filings that download_filings would fetch (older ones stay listed for good)."""
+    rows = conn.execute(_TO_DOWNLOAD, _download_params(pipeline_config())).fetchall()
+    return len(rows)
+
+
 def download_filings(conn: psycopg.Connection, client: EdgarClient) -> StepResult:
     """Download primary documents of the newest N original filings per company and form.
     Amendments (10-K/A) are listed but not downloaded: diffs prefer the original."""
     cfg = pipeline_config()
     rows = conn.execute(
-        _TO_DOWNLOAD, {"forms": cfg["download_forms"], "keep": int(cfg["annual_reports"])}
+        _TO_DOWNLOAD,
+        _download_params(cfg),
     ).fetchall()
     result = StepResult(rows_in=len(rows))
     for r in rows:
@@ -234,6 +274,33 @@ def clear_staged(conn: psycopg.Connection, accession_no: str) -> None:
     conn.execute("DELETE FROM audit.risk_extractions WHERE accession_no=%s", (accession_no,))
 
 
+_QUARTER_SQL = """
+SELECT f.fiscal_year, f.fiscal_period
+FROM ref.fiscal_calendar f
+JOIN silver.companies c ON c.cik = f.cik
+JOIN silver.companies me ON me.ticker = c.ticker
+WHERE me.cik = %s AND f.fiscal_period IN ('Q1', 'Q2', 'Q3')
+  AND abs(f.period_end - %s::date) <= 7
+ORDER BY abs(f.period_end - %s::date)
+LIMIT 1
+"""
+
+
+def fiscal_period_of(
+    conn: psycopg.Connection, cik: str, form: str, report_date, fiscal_year_end: str | None
+) -> tuple[int | None, str]:
+    """(fiscal_year, fiscal_period) of a filing: "FY" for a 10-K; for a 10-Q the quarter from
+    ref.fiscal_calendar (built from XBRL), or computed from the fiscal year end."""
+    if report_date is None:
+        return None, "FY"
+    if not is_quarterly(form):
+        return fiscal_year_for(report_date, fiscal_year_end), "FY"
+    row = conn.execute(_QUARTER_SQL, (cik, report_date, report_date)).fetchone()
+    if row:
+        return row["fiscal_year"], row["fiscal_period"]
+    return fiscal_quarter_for(report_date, fiscal_year_end or "1231")
+
+
 def stage_filing(
     conn: psycopg.Connection,
     store: ObjectStore,
@@ -241,7 +308,8 @@ def stage_filing(
     row: dict[str, Any],
     cfg: dict[str, Any],
 ) -> tuple[int, int]:
-    """Parse, chunk and embed one downloaded 10-K into the audit tables (status 'staged').
+    """Parse, chunk and embed one downloaded 10-K or 10-Q into the audit tables (status
+    'staged').
     Replaces any earlier staged copy; the published (silver) copy is untouched until the
     audit passes. Returns (sections, chunks)."""
     company = conn.execute(
@@ -249,17 +317,16 @@ def stage_filing(
     ).fetchone()
     raw = store.get(row["object_key"])
     text = html_to_text(raw)
-    anchors = find_item_anchors(raw)
-    sections = split_10k(text, min_chars=int(cfg["min_section_chars"]))
+    form = row["form"]
+    anchors = find_item_anchors_10q(raw) if is_quarterly(form) else find_item_anchors(raw)
+    sections = split_filing(form, text, min_chars=int(cfg["min_section_chars"]))
     noise = repeated_noise_lines(text)
     cleaned = {k: clean_text(s.text, noise) for k, s in sections.items()}
 
-    fy = (
-        fiscal_year_for(row["report_date"], company["fiscal_year_end"])
-        if row["report_date"]
-        else None
+    fy, fp = fiscal_period_of(
+        conn, row["cik"], form, row["report_date"], company["fiscal_year_end"]
     )
-    embed_items = set(cfg["embed_items"])
+    searchable = embed_items(cfg, form)
     n_sections = n_chunks = 0
     with conn.transaction():
         clear_staged(conn, row["accession_no"])
@@ -274,7 +341,7 @@ def stage_filing(
                     "cik": row["cik"],
                     "form": row["form"],
                     "fy": fy,
-                    "fp": "FY",
+                    "fp": fp,
                     "item": item,
                     "title": sec.title,
                     "text": body,
@@ -286,7 +353,7 @@ def stage_filing(
                 },
             ).fetchone()["section_id"]
             n_sections += 1
-            if item not in embed_items:
+            if item not in searchable:
                 continue
             chunks = chunk_text(
                 body,
@@ -296,9 +363,10 @@ def stage_filing(
             )
             if not chunks:
                 continue
+            period = f"FY{fy}" + (f" {fp}" if fp != "FY" else "")
             header = (
-                f"{company['name']} ({company['ticker']}) {row['form']} FY{fy}, "
-                f"Item {item} {sec.title}\n"
+                f"{company['name']} ({company['ticker']}) {form} {period}, "
+                f"{item_label(form, item)} {sec.title}\n"
             )
             vectors = embedder.embed_passages([header + c.text for c in chunks])
             with conn.cursor() as cur:
@@ -316,8 +384,8 @@ def stage_filing(
                             row["accession_no"],
                             row["cik"],
                             fy,
-                            "FY",
-                            row["form"],
+                            fp,
+                            form,
                             item,
                         )
                         for c, v in zip(chunks, vectors, strict=True)

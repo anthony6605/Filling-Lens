@@ -7,9 +7,10 @@ Endpoints (see the build plan, section 5):
 
 from __future__ import annotations
 
+from calendar import monthrange
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from filinglens.edgar.client import SUBMISSIONS_TTL, TICKERS_TTL, EdgarClient
@@ -154,3 +155,20 @@ def fiscal_year_for(report_date: date, fiscal_year_end: str | None = None) -> in
     if report_date.month == 1 and report_date.day <= 7:
         return report_date.year - 1
     return report_date.year
+
+
+def fiscal_quarter_for(report_date: date, fiscal_year_end: str) -> tuple[int, str]:
+    """(fiscal year, "Q1".."Q4") of a quarter ending on report_date, from the company's
+    fiscal year end (MMDD). Used when ref.fiscal_calendar has no matching period yet.
+
+    Apple's quarter ending 2025-12-27 (year ends late September) is FY2026 Q1; Walmart's
+    ending 2025-04-30 (year ends January 31) is FY2026 Q1.
+    """
+    month, day = int(fiscal_year_end[:2]), int(fiscal_year_end[2:])
+    end = date(report_date.year, month, min(day, monthrange(report_date.year, month)[1]))
+    if end < report_date - timedelta(days=10):  # 52/53-week years end a few days off
+        year = report_date.year + 1
+        end = date(year, month, min(day, monthrange(year, month)[1]))
+    months_left = (end.year - report_date.year) * 12 + end.month - report_date.month
+    quarter = min(4, max(1, 4 - round(months_left / 3)))
+    return fiscal_year_for(end), f"Q{quarter}"

@@ -29,7 +29,7 @@ from pydantic import ValidationError
 from filinglens.llm.budget import BudgetExceededError
 from filinglens.llm.client import LlmClient
 from filinglens.llm.schemas import MAX_TITLE_CHARS, RISK_EXTRACTION_SCHEMA, RiskFactor
-from filinglens.pipeline.ingest import StepResult
+from filinglens.pipeline.ingest import StepResult, pipeline_config
 
 log = logging.getLogger(__name__)
 
@@ -224,7 +224,7 @@ SELECT m.accession_no, m.cik, m.form, c.ticker, c.name,
 FROM bronze.filing_manifest m
 JOIN silver.companies c ON c.cik = m.cik
 LEFT JOIN audit.risk_extractions x ON x.accession_no = m.accession_no
-WHERE m.status = 'staged' AND x.accession_no IS NULL
+WHERE m.status = 'staged' AND x.accession_no IS NULL AND m.form = ANY(%s)
 ORDER BY m.filed_at
 """
 _CHUNKS_SQL = """
@@ -282,7 +282,8 @@ def extract_risks(
     """Extract risk factors for every staged filing that has no extraction yet. A filing with
     no Item 1A chunks gets a failed extraction (the audit then reports the missing section).
     Stops at the monthly budget; filings not reached stay staged for the next run."""
-    rows = conn.execute(_PENDING_SQL).fetchall()
+    forms = pipeline_config().get("extract_risk_forms", ["10-K"])
+    rows = conn.execute(_PENDING_SQL, (forms,)).fetchall()
     if only is not None:
         rows = [r for r in rows if r["accession_no"] in set(only)]
     result = StepResult(rows_in=len(rows))

@@ -43,7 +43,7 @@ def test_config_from_repo_file():
     cfg = AlertConfig.load()
     assert set(cfg.eight_k_items) == {"1.01", "2.01", "2.02", "5.02"}
     assert cfg.periodic_forms == ("10-K", "10-Q")
-    assert cfg.wait_forms == ("10-K",)  # pipeline.yaml download_forms
+    assert cfg.wait_forms == ("10-K",)  # pipeline.yaml extract_risk_forms (not 10-Q)
 
 
 def test_config_validation():
