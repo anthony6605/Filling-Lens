@@ -5,9 +5,9 @@ One PostgreSQL 16 database with pgvector. Schemas:
 | Schema | Owner | Contents |
 |---|---|---|
 | `bronze` | migrations | `filing_manifest`: one row per filing (accession number), with download status |
-| `silver` | migrations | `companies`, `filing_sections`, `chunks` (+ embeddings), `financial_facts`, `risk_factors` |
-| `audit` | pipeline / dbt | staging copies of new data, checked before publishing (Write-Audit-Publish) |
-| `gold` | dbt | `fct_financials`, `fct_financials_annual`, `metricflow_time_spine` (phase 2); `fct_risk_profile`, `mart_filing_changes`, `mart_company_snapshot` (later) |
+| `silver` | migrations | `companies`, `filing_sections`, `chunks` (+ embeddings), `financial_facts`, `risk_factors`; change detector: `filing_changes`, `section_changes`, `risk_changes`, `number_moves`, `change_reports` |
+| `audit` | pipeline / dbt | Write-Audit-Publish staging: `filing_sections`, `chunks`, `risk_extractions`, `risk_factors`, `change_reports` (pipeline), and every dbt model while it is built and tested |
+| `gold` | dbt | `fct_financials`, `fct_financials_annual`, `metricflow_time_spine` (phase 2); `fct_risk_profile`, `mart_filing_changes` (phase 3); `mart_company_snapshot` (phase 4) |
 | `ref` | dbt / pipeline | `company_snapshot` + `company` view (SCD2, dbt), `concept_map` (dbt seed), `fiscal_calendar` (pipeline) |
 | `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `pipeline_runs`, `rate_limits`, `schema_migrations` |
 
@@ -24,8 +24,12 @@ Raw files live in object storage, not in Postgres:
 | `silver.chunks` | (`section_id`, `ordinal`) | filter columns (`cik`, `fiscal_year`, `fiscal_period`, `form`, `item`, `accession_no`) are copied in so vector search filters before ranking |
 | `silver.financial_facts` | (`cik`, `concept`, `unit`, `period_start`, `period_end`) | `NULLS NOT DISTINCT`, so instant facts (no `period_start`) dedupe too; the most recently filed value wins |
 
+| `silver.risk_factors` | `risk_id` | replaced per filing on publish; `ordinal` is the order in Item 1A |
+| `silver.filing_changes` | `accession_no` (the newer 10-K) | one comparison per 10-K with its previous 10-K; children cascade |
 | `ref.fiscal_calendar` | (`cik`, `fiscal_year`, `fiscal_period`) | rebuilt per company with its facts |
 | `gold.fct_financials` | (`cik`, `fiscal_year`, `fiscal_period`) | tested unique by dbt |
+| `gold.fct_risk_profile` | (`ticker`, `fiscal_year`) | one row per published 10-K |
+| `gold.mart_filing_changes` | `accession_no` | one row per compared 10-K |
 
 ## Fiscal periods (phase 2)
 
@@ -47,6 +51,34 @@ metric. Metrics a company doesn't report are NULL. See D-024.
 
 The semantic layer (MetricFlow, `transform/models/marts/fct_financials.yml`) is defined on
 `gold.fct_financials_annual`; its metric names are the only ones the router can choose.
+
+## Write-Audit-Publish (phase 3)
+
+Filing status in `bronze.filing_manifest`: `listed` -> `downloaded` -> `staged` (parsed into
+the audit tables, risk factors extracted) -> `parsed` (audited and published to silver) or
+`failed` (unreadable, or blocked by the audit; `error` says why, and the staged rows stay in
+`audit` for inspection). The audit checks: items 1A and 7 present with at least 2,000
+characters, chunks and embeddings for every searchable section, a successful extraction with at
+least 3 risk factors, every risk factor valid against the pydantic schema, and every chunk it
+cites present in the same filing. See D-030.
+
+dbt: `filinglens wap` builds every model and seed into `audit`, runs every test (including a
+20% row-count shrink limit), and only then moves the relations into `gold`/`ref` in one
+transaction. See D-031.
+
+## What changed (phase 3)
+
+For each published 10-K and the company's previous one (`silver.filing_changes`):
+- `section_changes`: paragraphs added, removed or rewritten in items 1, 1A, 3, 7, 7A (counts of
+  unchanged paragraphs are in `filing_changes.section_stats`);
+- `risk_changes`: each risk factor matched across years: `new`, `removed`, `rewritten`
+  (same risk, reworded heading) or `unchanged`;
+- `number_moves`: margin changes of 2+ percentage points and revenue-growth changes of 10+
+  points, with the fact ids behind them;
+- `change_reports`: the LLM's explanation, only if it passed the guard.
+`gold.mart_filing_changes` joins them per filing; `gold.fct_risk_profile` counts risk factors
+per company and year by category, with new/removed/rewritten counts. The semantic layer adds
+`risk_count`, `new_risk_count` and `removed_risk_count` (`transform/models/marts/changes.yml`).
 
 ## Companies and CIKs
 

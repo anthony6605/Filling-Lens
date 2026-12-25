@@ -202,6 +202,82 @@ first e2e run had 9 retries, all from the model restating fiscal period dates.
 (password in a `DBT_ENV_SECRET_` variable, which dbt scrubs from logs) and anonymous usage
 stats off. `generate_schema_name` returns the configured schema as is (`gold`, `ref`) instead
 of dbt's `<target>_<custom>`: there is one database per environment. Staging and the metric
-picker are ephemeral, so the only dbt objects are in `gold` and `ref`. Write-Audit-Publish
-(building into `audit` first) arrives in phase 3; until then `xbrl_refresh` runs `dbt build`
-straight into gold and fails the task if any test fails.
+picker are ephemeral, so the only dbt objects are in `gold` and `ref`. In phase 2,
+`xbrl_refresh` ran `dbt build` straight into gold; phase 3 replaced that with
+Write-Audit-Publish (D-031), where the `audit` target builds everything into `audit` first.
+
+## D-030: Write-Audit-Publish for filings: audit tables, copy on publish (phase 3)
+Parsed sections, chunks (with embeddings) and extracted risk factors are written to
+`audit.filing_sections`, `audit.chunks` and `audit.risk_factors` (filing status `staged`).
+`filinglens.pipeline.wap` checks them in code and, for a filing that passes, copies its rows
+into silver in one transaction (deleting its earlier published rows first). The plan says
+"swap the published views"; for silver we copy instead of swapping views because the unit is
+one filing, not the whole table, and the copy is a single short transaction (readers see the
+old filing or the new one). Audit rows take their ids from the silver sequences, so a chunk
+keeps its id when published and risk factors can cite chunk ids before publication. The audit
+tables have no CHECK constraints so bad rows can land there and be reported; silver keeps its
+constraints. A blocked filing keeps its staged rows for inspection and is marked `failed`
+with the reasons; ops.pipeline_runs records the run as `blocked`. The section rule (items 1A
+and 7 with at least 2,000 characters) moved from parsing to the audit, so every publishing
+rule is in one place.
+
+## D-031: dbt Write-Audit-Publish moves the tested relations (phase 3)
+`filinglens wap` (DAG `dbt_wap`): `dbt snapshot`, then `dbt build --target audit`, which
+builds every model and seed into the `audit` schema (generate_schema_name) and runs every
+test there; if all pass, each relation is moved into `gold`/`ref` with `ALTER ... SET SCHEMA`
+after dropping the old one, all in one transaction. Moving is instant and publishes exactly
+the rows that were tested (re-running the models against silver could pick up newer data).
+The snapshot is not part of the audit build: its SCD2 history lives in `ref.company_snapshot`
+and is append-only. A generic `max_shrink` test fails any model that would lose more than 20%
+of its rows versus the published copy. The drop uses no CASCADE, so an unexpected dependent
+view makes the publish fail rather than silently disappear. `xbrl_refresh` no longer runs dbt
+itself; it emits `facts_loaded`, and `dbt_wap` runs on `changes_published | facts_loaded`.
+
+## D-032: Risk extraction details (phase 3)
+Haiku 5.5 with structured outputs, thinking disabled (a reading task: thinking adds output
+tokens without improving it), effort medium, max_tokens 16,000 (a 60-risk reply runs past 6K
+tokens). The prompt numbers chunks 1..n within the filing instead of using database ids, so
+re-parsing an unchanged filing produces the same request and hits the LLM cache (plan 9.1:
+"never re-extract an unchanged filing"). Item 1A above 160,000 characters is sent in parts
+(META's is 200K); a reply cut off by max_tokens is retried on the two halves. A reply that
+fails validation is retried once with the errors; over-long titles (headings copied from the
+filing that run to several sentences) are cut at a word boundary by code instead of costing a
+retry. The extractor copies the filing's own headings as titles, which the change detector
+relies on. First run: 30 filings, 989 risk factors, 34 calls, $0.153 ($0.005 per filing).
+
+## D-033: Risk matching: headings first, then embeddings, then a text check (phase 3)
+The plan's single embedding-similarity threshold did not separate well on real data: with
+bge-small, the same risk under the same heading scored 0.88-0.90 (the LLM summaries differ from
+year to year) while unrelated risks of the same company reached 0.81-0.83. Tuned on the 20 real
+10-K pairs of the dev companies (662 current-year risks):
+1. same heading (word similarity of titles >= 0.85, numbers masked): `unchanged` (516 risks);
+2. the rest by embedding similarity of "title. summary" >= 0.87: `rewritten`. Of the 146
+   leftovers, pairs at >= 0.93 were all the same risk reworded (mostly JPMorgan changing "can"
+   to "could"); 0.87-0.93 were mostly right; 0.84-0.87 mixed; below 0.84 mostly wrong;
+3. text check: 23 of 66 "new" and 24 of 55 "removed" risks had headings that appear word for
+   word in the other year's Item 1A: the extractor had split the section differently that
+   year. Those are relabelled `unchanged`. Headings under 30 characters are not checked.
+A 7-question eval of known new risks (verified by plain text search: in the new Item 1A,
+absent from the previous one) is detected 7/7.
+
+## D-034: Change reports: local ids, guard, write-audit-publish (phase 3)
+Sonnet 5.6 gets only the detector's output: section counts (`s:`), new/removed/reworded risks
+(`r:`), up to 24 changed paragraphs taken round-robin across items 1A, 7, 3, 1 and 7A, longest
+first, cut at 700 characters (`p:`), and the number moves as the copilot's facts (`f:`). The
+guard (generalized from the copilot's) checks that every cited id exists and every number
+matches a cited fact or appears in the cited text; one retry, then the report is blocked (kept
+in `audit.change_reports`, not published). Retrying a blocked report bypasses the LLM cache,
+which would otherwise return the rejected reply. Reports are written for each company's latest
+10-K by default (`--all` for every pair). The revenue-growth change is a subtraction in code
+with its own fact id (`f:NVDA:revenue_growth_change:FY2025-FY2026`). First run: 10 reports,
+11 calls (one retry), $0.391.
+
+## D-035: Change detection details (phase 3)
+Paragraphs are the lines of a section (html_to_text puts each block on its own line); lines
+under 80 characters (headings, labels) are not compared on their own. Numbers are masked before
+comparing, so the yearly roll-forward of dates and amounts is not reported as a change. A
+sequence alignment pairs identical paragraphs in order; leftovers are paired best-first by
+word-level similarity, which also catches moved paragraphs (>= 0.90 unchanged, 0.50-0.90
+rewritten). Pairs are consecutive published 10-Ks per ticker (a predecessor CIK's filings count
+for its successor). Re-publishing either filing deletes the comparison (foreign keys cascade),
+and bumping `detector_version` in config/changes.yaml recomputes all of them.
