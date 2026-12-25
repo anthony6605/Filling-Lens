@@ -154,6 +154,50 @@ def _cmd_mf(args: argparse.Namespace) -> int:
     return proc.returncode
 
 
+def _cmd_alerts(args: argparse.Namespace) -> int:
+    from filinglens.alerts.rules import AlertConfig
+    from filinglens.alerts.run import run_alerts, send_test_alert
+    from filinglens.alerts.sender import get_sender
+    from filinglens.db.connection import connect
+    from filinglens.pipeline.ingest import record_run
+
+    cfg = AlertConfig.load()
+    with connect(autocommit=True) as conn:
+        if args.alerts_command == "list":
+            rows = conn.execute(
+                "SELECT alert_id, ticker, form, filed_at, status, channel, attempts, subject"
+                " FROM ops.alerts ORDER BY alert_id DESC LIMIT %s",
+                (args.limit,),
+            ).fetchall()
+            for r in rows:
+                print(
+                    f"{r['alert_id']:>5} {r['filed_at']} {r['ticker']:<6} {r['form']:<6}"
+                    f" {r['status']:<7} {r['channel']:<4} {r['subject']}"
+                )
+            print(f"{len(rows)} alert(s)")
+            return 0
+        sender = get_sender()
+        if args.alerts_command == "test":
+            email = send_test_alert(
+                conn, sender, cfg, ticker=args.ticker, accession_no=args.accession
+            )
+            print(f"test alert sent via {sender.channel}: {email.subject}")
+            return 0
+        result = run_alerts(conn, sender, cfg, dry_run=args.dry_run)
+        if not args.dry_run:
+            record_run(conn, "alerts", "send", "cli", result,
+                       status="failed" if result.rows_rejected else "success")  # fmt: skip
+    print(
+        f"alerts: due={len(result.detail['alerts'])} sent={result.rows_out}"
+        f" failed={result.rows_rejected} channel={result.detail['channel']}"
+        f" waiting_for_report={len(result.detail['waiting_for_report'])}"
+        + (" (dry run: nothing sent)" if args.dry_run else "")
+    )
+    for a in result.detail["alerts"]:
+        print(f"  {a['accession_no']}  {a['subject']}")
+    return 1 if result.rows_rejected else 0
+
+
 def _cmd_config_show(_: argparse.Namespace) -> int:
     settings = get_settings()
     out = settings.safe_dump()
@@ -209,6 +253,21 @@ def build_parser() -> argparse.ArgumentParser:
     mf = sub.add_parser("mf", help="run MetricFlow (e.g. filinglens mf validate-configs)")
     mf.add_argument("mf_args", nargs=argparse.REMAINDER)
     mf.set_defaults(func=_cmd_mf)
+
+    alerts = sub.add_parser("alerts", help="email alerts for watchlist filings")
+    alerts_sub = alerts.add_subparsers(dest="alerts_command", required=True)
+    run = alerts_sub.add_parser("run", help="send every alert that is due")
+    run.add_argument("--dry-run", action="store_true", help="list them; send nothing")
+    run.set_defaults(func=_cmd_alerts)
+    test = alerts_sub.add_parser(
+        "test", help="send the newest real 8-K with a watched item, marked [TEST]"
+    )
+    test.add_argument("--ticker", help="default: any watchlist company")
+    test.add_argument("--accession", help="a specific 8-K accession number")
+    test.set_defaults(func=_cmd_alerts)
+    lst = alerts_sub.add_parser("list", help="show recent alerts")
+    lst.add_argument("--limit", type=int, default=20)
+    lst.set_defaults(func=_cmd_alerts)
 
     config = sub.add_parser("config").add_subparsers(dest="config_command", required=True)
     config.add_parser("show", help="print settings (secrets masked)").set_defaults(

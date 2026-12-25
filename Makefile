@@ -5,7 +5,7 @@ COMPOSE := docker compose
 # it as makefile syntax and break on values with special characters.
 
 .DEFAULT_GOAL := help
-.PHONY: help env up down nuke ps logs build test test-unit test-integration lint fmt migrate airflow-smoke ingest xbrl dbt-build wap changes eval-retrieval eval-router eval-e2e
+.PHONY: help env up down nuke ps logs build test test-unit test-integration lint fmt migrate airflow-smoke ingest xbrl dbt-build wap changes alerts alerts-test eval-retrieval eval-router eval-e2e
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-18s %s\n", $$1, $$2}'
@@ -70,6 +70,12 @@ wap: ## dbt Write-Audit-Publish: build + test in audit, publish gold only if eve
 changes: ## Detect what changed (free), then write reports for the latest 10-Ks (Sonnet, about $0.05 each)
 	uv run filinglens changes detect
 	uv run filinglens changes explain
+
+alerts: ## Send due alerts for watchlist filings (no LLM; printed to the log when SMTP_HOST is empty)
+	uv run filinglens alerts run
+
+alerts-test: ## Send the newest real watchlist 8-K as a [TEST] alert (not recorded)
+	uv run filinglens alerts test
 
 eval-retrieval: ## Retrieval and number-query evals (no LLM calls, free)
 	uv run python -m evals.run_evals retrieval
