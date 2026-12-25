@@ -103,3 +103,33 @@ def test_request_parameters_override_detection():
     assert [c.ticker for c in plan.companies] == ["XOM"] and plan.fiscal_years == [2025]
     with pytest.raises(KeyError):
         router.route_question(None, llm, "revenue?", tickers=["NOPE"])
+
+
+def test_schema_has_forms_quarters_and_what_changed():
+    props = router.route_schema(sorted(COMPANIES))["properties"]
+    assert props["forms"]["items"]["enum"] == ["10-K", "10-Q"]
+    assert props["fiscal_quarters"]["items"]["enum"] == ["Q1", "Q2", "Q3"]
+    assert props["what_changed"]["type"] == "boolean"
+
+
+def test_quarter_question_searches_10qs():
+    llm = StubLlm(route_reply("text", ["MSFT"], fiscal_quarters=["Q1"], fiscal_years=[2027]))
+    plan = router.route_question(None, llm, "What did Microsoft say in Q1 FY2027?")
+    assert plan.forms == ["10-Q"] and plan.quarters == ["Q1"] and plan.fiscal_years == [2027]
+
+
+def test_latest_quarter_and_what_changed_are_parsed():
+    llm = StubLlm(route_reply("text", ["AAPL"], forms=["10-Q"]))
+    plan = router.route_question(None, llm, "What did Apple say last quarter?")
+    assert plan.forms == ["10-Q"] and plan.quarters == [] and not plan.what_changed
+    llm = StubLlm(route_reply("numbers", ["AAPL"], metrics=["new_risk_count"], what_changed=True))
+    plan = router.route_question(None, llm, "What new risks did Apple add?")
+    assert plan.what_changed and plan.route == "numbers" and plan.metrics == ["new_risk_count"]
+
+
+def test_v1_reply_without_new_fields_still_parses():
+    reply = json.loads(route_reply("text", ["AAPL"]))
+    for k in ("forms", "fiscal_quarters", "what_changed"):
+        reply.pop(k)
+    plan = router.route_question(None, StubLlm(json.dumps(reply)), "Apple?")
+    assert plan.source == "llm" and plan.forms == [] and not plan.what_changed

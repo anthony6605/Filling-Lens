@@ -61,7 +61,10 @@ class FakeSdk:
         )
 
 
-def route_reply(route, tickers, *, metrics=(), fiscal_years=(), last_n_years=None, items=()):
+def route_reply(
+    route, tickers, *, metrics=(), fiscal_years=(), last_n_years=None, items=(), forms=(),
+    fiscal_quarters=(), what_changed=False,
+):  # fmt: skip
     """The router's structured-output JSON, as the API would return it."""
     return json.dumps(
         {
@@ -71,5 +74,8 @@ def route_reply(route, tickers, *, metrics=(), fiscal_years=(), last_n_years=Non
             "last_n_years": last_n_years,
             "metrics": list(metrics),
             "items": list(items),
+            "forms": list(forms),
+            "fiscal_quarters": list(fiscal_quarters),
+            "what_changed": what_changed,
         }
     )

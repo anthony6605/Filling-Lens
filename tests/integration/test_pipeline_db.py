@@ -168,3 +168,37 @@ def test_question_without_company_skips_the_answer_call(loaded):
         r = answer_question(conn, llm, HashEmbedder(), "What are the biggest risks?")
     assert r.route == "needs_company"
     assert [q["model"] for q in sdk.requests] == ["claude-haiku-5-5"]  # the router only
+
+
+def test_10q_is_published_without_extraction_and_searched_separately(loaded):
+    from filinglens.copilot.scope import Scope
+    from filinglens.extract.risk_factors import _PENDING_SQL
+
+    pg_url, _, _ = loaded
+    with gzip.open(FIX / "AAPL-10q.htm.gz") as f:
+        store = DictStore({"k/aapl-q.htm": f.read()})
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        conn.execute(
+            "INSERT INTO bronze.filing_manifest (accession_no, cik, form, filed_at, report_date,"
+            " primary_doc, object_key, status) VALUES ('acc-q3', '0000320193', '10-Q',"
+            " '2026-07-31', '2026-06-27', 'aapl-q.htm', 'k/aapl-q.htm', 'downloaded')"
+        )
+        assert ingest.stage_filings(conn, store, HashEmbedder()).rows_out == 1
+        pending = conn.execute(_PENDING_SQL, (["10-K"],)).fetchall()
+        assert "acc-q3" not in {r["accession_no"] for r in pending}  # no LLM call for 10-Qs
+        result = audit_and_publish(conn, require_risks=True)  # risks are a 10-K rule only
+        assert (result.rows_out, result.rows_rejected) == (1, 0)
+        row = conn.execute(
+            "SELECT fiscal_year, fiscal_period, count(*) n FROM silver.chunks"
+            " WHERE accession_no = 'acc-q3' GROUP BY 1, 2"
+        ).fetchone()
+        assert (row["fiscal_year"], row["fiscal_period"]) == (2026, "Q3") and row["n"] > 10
+
+        apple = resolve_scope(conn, "Apple").companies
+        q = "supply chain suppliers components"
+        annual = search(conn, HashEmbedder(), q, Scope(apple, ()))
+        assert annual and {(h.form, h.fiscal_year) for h in annual} == {("10-K", 2026)}
+        quarterly = search(conn, HashEmbedder(), q, Scope(apple, (), ("1A",), forms=("10-Q",)))
+        assert quarterly and {h.accession_no for h in quarterly} == {"acc-q3"}
+        assert {h.period for h in quarterly} == {"FY2026 Q3"}
+        assert "II-1A" in {h.item for h in quarterly}  # 10-K item 1A mapped to Part II 1A

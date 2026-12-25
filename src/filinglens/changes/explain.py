@@ -42,6 +42,7 @@ class ChangeContext:
     accession_no: str
     ticker: str
     content: str  # the user message
+    body: str = ""  # the sources part of the message, without the instruction
     sources: dict[str, str] = field(default_factory=dict)  # r:1 / p:2 / s:3 -> text
     facts: dict[str, NumberFact] = field(default_factory=dict)
     citations: dict[str, dict[str, Any]] = field(default_factory=dict)  # ref -> what it is
@@ -87,9 +88,12 @@ ORDER BY array_position(ARRAY['new', 'removed', 'rewritten'], rc.change_type),
 
 
 def build_change_context(
-    conn: psycopg.Connection, accession_no: str, cfg: dict[str, Any]
+    conn: psycopg.Connection, accession_no: str, cfg: dict[str, Any], *, first_id: int = 1
 ) -> ChangeContext:
+    """`first_id` numbers the r:/p:/s: ids from there, so the comparisons of several
+    companies can share one prompt (Ask)."""
     ex = cfg["explain"]
+    off = first_id - 1
     fc = conn.execute(
         "SELECT * FROM silver.filing_changes WHERE accession_no = %s", (accession_no,)
     ).fetchone()
@@ -120,7 +124,7 @@ def build_change_context(
     # section statistics
     stat_lines = []
     stats = fc["section_stats"] or {}
-    for n, item in enumerate([i for i in ITEM_ORDER if i in stats], start=1):
+    for n, item in enumerate([i for i in ITEM_ORDER if i in stats], start=first_id):
         s = stats[item]
         ref = f"s:{n}"
         text = (
@@ -141,7 +145,7 @@ def build_change_context(
         per_kind[kind] = per_kind.get(kind, 0) + 1
         if per_kind[kind] > MAX_RISKS_PER_KIND:
             continue
-        ref = f"r:{len(risk_lines) + 1}"
+        ref = f"r:{len(risk_lines) + 1 + off}"
         if kind == "removed":
             text = f"{r['prior_title']}. {r['prior_summary']}"
             category = r["prior_category"]
@@ -184,7 +188,7 @@ def build_change_context(
                 picked.append(queues[item].pop(0))
     limit = int(ex["max_paragraph_chars"])
     para_lines = []
-    for n, r in enumerate(picked, start=1):
+    for n, r in enumerate(picked, start=first_id):
         ref = f"p:{n}"
         kind = r["change_type"]
         if kind == "rewritten":
@@ -219,7 +223,8 @@ def build_change_context(
             }  # fmt: skip
         if facts:
             parts.append(build_numbers_context(list(dict.fromkeys(facts))))
-    ctx.content = "\n\n".join(parts) + "\n\nWrite the what-changed report."
+    ctx.body = "\n\n".join(parts)
+    ctx.content = ctx.body + "\n\nWrite the what-changed report."
     return ctx
 
 

@@ -1,11 +1,15 @@
 """POST /ask: route -> numbers (SQL) and/or filtered text search -> cited answer -> guard -> log.
 
 Routes:
-- numbers: facts from gold.fct_financials only
+- numbers: facts from gold (financials, quarterly or annual, and risk-factor counts) only
 - text: chunks from the filings only
 - both: facts and chunks
 - out_of_scope: a fixed reply, no answer call (investment advice, predictions, unrelated)
 - needs_company / no_data: fixed replies when nothing can be looked up
+
+A question about what changed in the latest 10-K (the router's `what_changed`) also gets the
+published comparison with the previous 10-K: new / removed / rewritten risk factors, changed
+paragraphs and section statistics, with the same r:/p:/s: ids the what-changed report uses.
 """
 
 from __future__ import annotations
@@ -20,13 +24,16 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
+from filinglens.changes.detector import changes_config
+from filinglens.changes.explain import ChangeContext, build_change_context
 from filinglens.copilot.guard import NOT_ANSWERED, GuardResult, check_answer
 from filinglens.copilot.numbers import NumberFact, build_numbers_context, fetch_numbers
 from filinglens.copilot.retrieve import RetrievedChunk, search
 from filinglens.copilot.router import RoutePlan, route_question
-from filinglens.copilot.scope import Scope
+from filinglens.copilot.scope import Company, Scope
 from filinglens.embed.embedder import Embedder
 from filinglens.llm.client import LlmClient
+from filinglens.parse.sections import item_label
 
 OUT_OF_SCOPE = (
     "FilingLens only summarizes what companies report in their SEC filings. It does not give "
@@ -43,7 +50,7 @@ NO_DATA = "No filing data matches that company and fiscal year yet."
 @dataclass
 class Citation:
     ref: str
-    kind: str  # chunk | fact
+    kind: str  # chunk | fact | change
     ticker: str
     company: str
     fiscal_year: int
@@ -55,10 +62,13 @@ class Citation:
     section_title: str | None = None
     accession_no: str | None = None
     snippet: str | None = None
-    # facts
+    # facts (period also for chunks: FY2026, FY2027 Q1)
     metric: str | None = None
     value: str | None = None
     period: str | None = None
+    # changes: new | removed | rewritten (risk factors), added | removed | rewritten
+    # (paragraphs), stat (section statistics)
+    change: str | None = None
 
 
 @dataclass
@@ -90,7 +100,7 @@ def build_context(chunks: list[RetrievedChunk]) -> str:
     for c in chunks:
         parts.append(
             f'<chunk id="{c.ref}" company="{escape(c.company)} ({c.ticker})" form="{c.form}"'
-            f' fiscal_year="{c.fiscal_year}" item="{c.item}"'
+            f' period="{c.period}" item="{item_label(c.form, c.item)}"'
             f' section="{escape(c.section_title)}">\n{c.text}\n</chunk>'
         )
     parts.append("</context>")
@@ -109,7 +119,7 @@ def _chunk_citations(ids: list[int], chunks: list[RetrievedChunk]) -> list[Citat
             Citation(ref=c.ref, kind="chunk", ticker=c.ticker, company=c.company,
                      fiscal_year=c.fiscal_year, sec_url=c.sec_url, chunk_id=c.chunk_id,
                      form=c.form, item=c.item, section_title=c.section_title,
-                     accession_no=c.accession_no, snippet=snippet)
+                     accession_no=c.accession_no, snippet=snippet, period=c.period)
         )  # fmt: skip
     return out
 
@@ -126,6 +136,63 @@ def _fact_citations(refs: list[str], facts: list[NumberFact]) -> list[Citation]:
                      fiscal_year=f.fiscal_year, sec_url=f.sec_url, accession_no=f.accession_no,
                      metric=f.label, value=f.display, period=f.period)
         )  # fmt: skip
+    return out
+
+
+_LATEST_CHANGE_SQL = """
+SELECT accession_no, fiscal_year FROM silver.filing_changes
+WHERE ticker = %(ticker)s AND (cardinality(%(years)s::int[]) = 0 OR fiscal_year = ANY(%(years)s))
+ORDER BY fiscal_year DESC LIMIT 1
+"""
+
+
+@dataclass
+class _Changes:
+    text: str = ""
+    sources: dict[str, str] = field(default_factory=dict)
+    facts: list[NumberFact] = field(default_factory=list)
+    citations: list[Citation] = field(default_factory=list)
+    fiscal_years: set[int] = field(default_factory=set)
+
+
+def fetch_changes(
+    conn: psycopg.Connection, companies: list[Company], fiscal_years: list[int]
+) -> _Changes:
+    """The published comparison of each company's latest (or named-year) 10-K with the one
+    before it, as one <changes> block with ids that don't collide across companies."""
+    out = _Changes()
+    blocks: list[str] = []
+    cfg = changes_config()
+    next_id = 1
+    for company in companies:
+        row = conn.execute(
+            _LATEST_CHANGE_SQL, {"ticker": company.ticker, "years": list(fiscal_years)}
+        ).fetchone()
+        if row is None:
+            continue
+        ctx: ChangeContext = build_change_context(conn, row["accession_no"], cfg, first_id=next_id)
+        if not ctx.sources and not ctx.facts:
+            continue
+        used = [int(r.split(":")[1]) for r in ctx.sources]
+        next_id = max(used, default=next_id - 1) + 1
+        blocks.append(ctx.body)
+        out.sources |= ctx.sources
+        out.facts += list(ctx.facts.values())
+        out.fiscal_years.add(row["fiscal_year"])
+        for ref, cit in ctx.citations.items():
+            if cit.get("kind") == "fact":
+                continue
+            text = ctx.sources[ref]
+            out.citations.append(
+                Citation(ref=ref, kind="change", ticker=company.ticker, company=company.name,
+                         fiscal_year=cit.get("fiscal_year") or row["fiscal_year"],
+                         sec_url=cit.get("sec_url"), accession_no=row["accession_no"],
+                         item=cit.get("item") or ("1A" if cit["kind"] == "risk" else None),
+                         snippet=text[:300] + ("…" if len(text) > 300 else ""),
+                         change=cit.get("change") or cit["kind"], period=f"FY{row['fiscal_year']}")
+            )  # fmt: skip
+    if blocks:
+        out.text = "<changes>\n" + "\n\n".join(blocks) + "\n</changes>"
     return out
 
 
@@ -182,6 +249,7 @@ def answer_question(
     )
     facts: list[NumberFact] = []
     chunks: list[RetrievedChunk] = []
+    changes = _Changes()
     if plan.route == "out_of_scope":
         result.answer = OUT_OF_SCOPE
         result.verified = True
@@ -193,22 +261,33 @@ def answer_question(
             facts = fetch_numbers(
                 conn, plan.companies, plan.metrics,
                 fiscal_years=plan.fiscal_years, last_n_years=plan.last_n_years,
+                quarters=plan.quarters, quarterly=plan.forms == ["10-Q"],
             )  # fmt: skip
-            if not facts and plan.route == "numbers":
+            if not facts and plan.route == "numbers" and not plan.what_changed:
                 plan.route = result.route = "text"  # try the filing text instead
         if plan.route in ("text", "both"):
-            scope = Scope(tuple(plan.companies), tuple(plan.fiscal_years), tuple(plan.items))
+            scope = Scope(
+                tuple(plan.companies), tuple(plan.fiscal_years), tuple(plan.items),
+                forms=tuple(plan.forms), quarters=tuple(plan.quarters),
+            )  # fmt: skip
             chunks = search(conn, embedder, question, scope)
-        years = {f.fiscal_year for f in facts} | {c.fiscal_year for c in chunks}
+        if plan.what_changed:
+            changes = fetch_changes(conn, plan.companies, plan.fiscal_years)
+            known = {f.ref for f in facts}
+            facts += [f for f in changes.facts if f.ref not in known]
+        years = (
+            {f.fiscal_year for f in facts} | {c.fiscal_year for c in chunks} | changes.fiscal_years
+        )
         result.fiscal_years = sorted(years) or result.fiscal_years
-        if not facts and not chunks:
+        if not facts and not chunks and not changes.text:
             result.route = "no_data"
             result.answer = NO_DATA
 
-    if facts or chunks:
+    if facts or chunks or changes.text:
         context = {c.chunk_id: c.text for c in chunks}
         fact_map = {f.ref: f for f in facts}
-        sources = "\n\n".join(s for s in (build_numbers_context(facts), build_context(chunks)) if s)
+        blocks = (build_numbers_context(facts), build_context(chunks), changes.text)
+        sources = "\n\n".join(b for b in blocks if b)
         user = {"role": "user", "content": f"{sources}\n\nQuestion: {question}"}
         messages: list[dict[str, Any]] = [user]
         guard = GuardResult(passed=False)
@@ -221,7 +300,7 @@ def answer_question(
                 guard = GuardResult(passed=False, errors=["model refused"])
                 break
             result.answer = r.text.strip()
-            guard = check_answer(result.answer, context, question, fact_map)
+            guard = check_answer(result.answer, context, question, fact_map, changes.sources)
             if guard.passed or attempt == 1:
                 break
             messages = [
@@ -237,8 +316,11 @@ def answer_question(
             ]
         result.verified = guard.passed
         result.guard_errors = guard.errors
-        result.citations = _fact_citations(guard.cited_facts, facts) + _chunk_citations(
-            guard.cited_ids, chunks
+        cited = set(guard.cited_sources)
+        result.citations = (
+            _fact_citations(guard.cited_facts, facts)
+            + _chunk_citations(guard.cited_ids, chunks)
+            + [c for c in changes.citations if c.ref in cited]
         )
         result.numbers = [_fact_row(f) for f in facts]
     result.cost_usd = float(cost if isinstance(cost, Decimal) else Decimal(cost))
