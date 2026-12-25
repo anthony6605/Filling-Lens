@@ -1,0 +1,6 @@
+{
+  "questions": 15,
+  "scope_accuracy": 1.0,
+  "item_recall_at_6": 1.0,
+  "fact_recall_at_6": 0.9666666666666667
+}

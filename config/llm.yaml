@@ -3,12 +3,14 @@
 #
 # Prices: USD per million tokens, checked against https://platform.claude.com/docs/en/about-claude/pricing
 # on 2026-12-25. Re-check when changing models.
+# effort: output_config.effort (thinking depth; thinking tokens are billed as output).
+# max_tokens is also what the budget check assumes the call could spend.
 tasks:
-  route:           {model: claude-haiku-5-5,  prompt_version: route_v1}
-  extract_risks:   {model: claude-haiku-5-5,  prompt_version: extract_risks_v1}
-  explain_changes: {model: claude-sonnet-5-6, prompt_version: explain_changes_v1}
-  answer:          {model: claude-sonnet-5-6, prompt_version: answer_v1}
-  judge:           {model: claude-haiku-5-5,  prompt_version: judge_v1}
+  route:           {model: claude-haiku-5-5,  prompt_version: route_v1,           effort: low,    max_tokens: 1000}
+  extract_risks:   {model: claude-haiku-5-5,  prompt_version: extract_risks_v1,   effort: low,    max_tokens: 8000}
+  explain_changes: {model: claude-sonnet-5-6, prompt_version: explain_changes_v1, effort: medium, max_tokens: 8000}
+  answer:          {model: claude-sonnet-5-6, prompt_version: answer_v1,          effort: low,    max_tokens: 4000}
+  judge:           {model: claude-haiku-5-5,  prompt_version: judge_v1,           effort: low,    max_tokens: 1000}
 
 prices:
   claude-haiku-5-5:

@@ -1,0 +1,72 @@
+{
+  "AAPL": {
+    "accession_no": "0000320193-26-000026",
+    "report_date": "2026-09-26",
+    "fiscal_year": 2026,
+    "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm",
+    "item_1a_starts": "The following summarizes factors that co",
+    "item_7_method": "heading",
+    "item_7_min_chars": 10000,
+    "has_anchors": true
+  },
+  "MSFT": {
+    "accession_no": "0001193125-26-323660",
+    "report_date": "2026-06-30",
+    "fiscal_year": 2026,
+    "source": "https://www.sec.gov/Archives/edgar/data/789019/000119312526323660/msft-20260630.htm",
+    "item_1a_starts": "Our operations and financial results are",
+    "item_7_method": "heading",
+    "item_7_min_chars": 10000,
+    "has_anchors": true
+  },
+  "NVDA": {
+    "accession_no": "0001045810-26-000021",
+    "report_date": "2026-01-25",
+    "fiscal_year": 2026,
+    "source": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm",
+    "item_1a_starts": "The following risk factors should be con",
+    "item_7_method": "heading",
+    "item_7_min_chars": 10000,
+    "has_anchors": true
+  },
+  "JNJ": {
+    "accession_no": "0000200406-26-000016",
+    "report_date": "2025-12-28",
+    "fiscal_year": 2025,
+    "source": "https://www.sec.gov/Archives/edgar/data/200406/000020040626000016/jnj-20251228.htm",
+    "item_1a_starts": "An investment in the Company’s common st",
+    "item_7_method": "heading",
+    "item_7_min_chars": 10000,
+    "has_anchors": false
+  },
+  "JPM": {
+    "accession_no": "0001628280-26-008131",
+    "report_date": "2025-12-31",
+    "fiscal_year": 2025,
+    "source": "https://www.sec.gov/Archives/edgar/data/19617/000162828026008131/jpm-20251231.htm",
+    "item_1a_starts": "The following discussion sets forth the ",
+    "item_7_method": "fallback",
+    "item_7_min_chars": 10000,
+    "has_anchors": true
+  },
+  "XOM": {
+    "accession_no": "0000034088-26-000045",
+    "report_date": "2025-12-31",
+    "fiscal_year": 2025,
+    "source": "https://www.sec.gov/Archives/edgar/data/34088/000003408826000045/xom-20251231.htm",
+    "item_1a_starts": "ExxonMobil’s financial and operating res",
+    "item_7_method": "fallback",
+    "item_7_min_chars": 10000,
+    "has_anchors": true
+  },
+  "WMT": {
+    "accession_no": "0000104169-26-000055",
+    "report_date": "2026-01-31",
+    "fiscal_year": 2026,
+    "source": "https://www.sec.gov/Archives/edgar/data/104169/000010416926000055/wmt-20260131.htm",
+    "item_1a_starts": "The risks described below could, in ways",
+    "item_7_method": "heading",
+    "item_7_min_chars": 10000,
+    "has_anchors": true
+  }
+}

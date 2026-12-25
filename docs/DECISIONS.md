@@ -78,3 +78,57 @@ any 1-second window. Retries also go through the limiter. A memory backend exist
 `-include .env` made `make` parse `.env` as makefile syntax, which breaks on some values.
 Docker Compose and the Python settings read `.env` themselves; the test fixture reads
 `TEST_DATABASE_URL` from the environment or from `.env` via python-dotenv.
+
+## D-013: Pipeline steps live in `src/filinglens/pipeline/` (phase 1)
+Not in the plan's layout. `pipeline/ingest.py` holds the idempotent steps (sync companies,
+list, download, process) that both the Airflow DAGs and the `filinglens ingest` CLI call, so
+DAG files stay thin and the steps are testable without Airflow.
+
+## D-014: A ticker can have predecessor CIKs (phase 1)
+In 2026 ExxonMobil Holdings Corp (CIK 2115436) became the XOM registrant. It has not filed a
+10-K yet; Exxon Mobil Corp's 10-Ks remain under CIK 34088. `config/companies*.yaml` lists
+`predecessor_ciks`, `silver.companies` keeps one row per filer CIK (`role` = current or
+predecessor, `successor_cik`), and search filters on every CIK of a ticker. Phase 2's
+`ref.company` SCD2 snapshot is built from `silver.companies`.
+
+## D-015: No LLM router and no reranker in phase 1 (phase 1)
+Phase 1 is text-only, so company and year come from request parameters or plain matching of
+tickers, registered names and `config/company_aliases.yaml`, defaulting to the latest parsed
+10-K. The LLM router arrives in phase 2. Search fetches 20 candidates per company and keeps
+the top 6 by cosine similarity; the cross-encoder reranker stays off until the eval set is
+big enough to show whether it helps (retrieval item recall@6 is already 15/15).
+
+## D-016: The phase-1 guard checks numbers against the cited chunks (phase 1)
+Before SQL numbers exist (phase 2), the no-made-up-numbers rule is enforced on text answers:
+every number in a sentence must appear in a chunk cited in that sentence. Labels such as
+"Item 1A", "Form 10-K" and "FY2025" are ignored. One retry with the errors listed; a second
+failure returns the answer with `verified: false`.
+
+## D-017: Refusal fallbacks not enabled for Sonnet 5.6 (phase 1)
+Questions about public filings are unlikely to hit safety classifiers, and server-side
+fallback support for `claude-sonnet-5-6` is not documented in the references used. The
+client checks `stop_reason == "refusal"`, logs status `refused`, never caches it, and the
+copilot returns "The request was declined."
+
+## D-018: LLM responses are cached in `ops.llm_cache` (phase 1)
+Keyed by sha256 of (task, prompt version, model, system prompt, messages, max_tokens,
+effort). A cache hit is logged in `ops.llm_calls` with `status = cache_hit` and cost 0. Only
+successful (`end_turn`) responses are cached. The budget check uses a conservative prompt
+estimate (3 characters per token) plus `max_tokens`, instead of an extra count_tokens call.
+
+## D-019: CPU-only PyTorch on Linux, model baked into the images (phase 1)
+`[tool.uv.sources]` pulls torch from the PyTorch CPU index on Linux, so CI and the images do
+not download CUDA. The bge-small model is downloaded at image build time (`HF_HOME`,
+`HF_HUB_OFFLINE=1` at run time): containers start without network access to Hugging Face.
+
+## D-020: Embedded text carries a context header (phase 1)
+Each chunk is embedded as "<company> (<ticker>) 10-K FY<year>, Item <n> <title>" plus its text;
+the stored chunk text has no header. Similar wording across companies and sections then
+ranks less often above the right chunk.
+
+## D-021: Cross-referenced 10-K items use a title fallback (phase 1)
+JPMorgan and ExxonMobil put "Item 7" in a cross-reference index and print the MD&A elsewhere
+under its own running title. When a required item is shorter than 2,000 characters, the
+splitter takes the longest span from a "Management's discussion and analysis" title line to
+the next end marker ("Management's report on internal control", auditor's report or
+income statement). Sections record `method = heading | fallback`.

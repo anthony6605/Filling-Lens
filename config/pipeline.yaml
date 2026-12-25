@@ -1,0 +1,29 @@
+# What the ingestion pipeline lists and downloads.
+# Phase 1: latest 10-K only. Phase 3 raises annual_reports to 3 and adds 10-Qs.
+
+# Forms added to bronze.filing_manifest by edgar_poll (metadata only).
+list_forms: [10-K, 10-K/A, 10-Q, 10-Q/A, 8-K, 8-K/A]
+
+# Forms whose primary document is downloaded and parsed.
+download_forms: [10-K]
+
+# How many of the newest original (non-amended) 10-Ks to keep per company.
+annual_reports: 1
+
+# Sections that must exist (with at least min_chars characters) for a 10-K to be published.
+required_10k_items: ["1A", "7"]
+min_section_chars: 2000
+
+# Chunking (tokens counted with the embedding model's tokenizer).
+chunk_tokens: 400
+chunk_overlap_tokens: 50
+
+# Embedding model (local, no account). Dimension must match silver.chunks.embedding.
+embedding_model: BAAI/bge-small-en-v1.5
+embedding_dim: 384
+# bge v1.5 recommends this prefix for search queries (not for passages).
+query_instruction: "Represent this sentence for searching relevant passages: "
+
+# Items that are chunked and embedded for search. Exhibits (15), the 10-K summary (16) and
+# Part III items (10-14, usually incorporated by reference) are kept as sections only.
+embed_items: ["1", "1A", "1B", "1C", "2", "3", "5", "7", "7A", "8", "9A"]

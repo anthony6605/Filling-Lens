@@ -48,3 +48,44 @@ def object_exists(
         if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
             return False
         raise
+
+
+class ObjectStore:
+    """Small wrapper around one bucket: bytes in, bytes out, with string metadata."""
+
+    def __init__(self, settings: Settings | None = None, client: BaseClient | None = None):
+        self.settings = settings or get_settings()
+        self.bucket = self.settings.s3_bucket
+        self.client = client or s3_client(self.settings)
+
+    def head(self, key: str) -> dict[str, str] | None:
+        """User metadata of the object, or None if it doesn't exist."""
+        try:
+            r = self.client.head_object(Bucket=self.bucket, Key=key)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+        return dict(r.get("Metadata", {}))
+
+    def exists(self, key: str) -> bool:
+        return self.head(key) is not None
+
+    def put(
+        self,
+        key: str,
+        data: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+        metadata: dict[str, str] | None = None,
+    ) -> None:
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=data,
+            ContentType=content_type,
+            Metadata=metadata or {},
+        )
+
+    def get(self, key: str) -> bytes:
+        return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()

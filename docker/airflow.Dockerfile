@@ -15,6 +15,12 @@ COPY src ./src
 COPY config ./config
 RUN uv sync --frozen --no-dev --no-editable \
     && chown -R airflow:0 /opt/filinglens
+# Bake the embedding model into the image (read-only at run time, no download on startup).
+ENV HF_HOME=/opt/hf-cache
+RUN /opt/filinglens/venv/bin/python -c \
+      "from sentence_transformers import SentenceTransformer as S; S('BAAI/bge-small-en-v1.5')" \
+    && chmod -R a+rX /opt/hf-cache
+ENV HF_HUB_OFFLINE=1
 
 USER airflow
 # The slim image ships without a Postgres driver; install the postgres extra under Airflow's
