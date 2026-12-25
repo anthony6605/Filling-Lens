@@ -145,7 +145,9 @@ class LlmClient:
         system: str | None = None,
         accession_no: str | None = None,
         use_cache: bool = True,
+        output_schema: dict[str, Any] | None = None,
     ) -> LlmResult:
+        """`output_schema` asks for structured output: the reply text is JSON matching it."""
         tc = self.config.tasks[task]
         system = system if system is not None else load_prompt(tc.prompt_version)
         params: dict[str, Any] = {
@@ -154,8 +156,15 @@ class LlmClient:
             "system": system,
             "messages": messages,
         }
+        output_config: dict[str, Any] = {}
         if tc.effort:
-            params["output_config"] = {"effort": tc.effort}
+            output_config["effort"] = tc.effort
+        if output_schema is not None:
+            output_config["format"] = {"type": "json_schema", "schema": output_schema}
+        if output_config:
+            params["output_config"] = output_config
+        if tc.thinking == "disabled":
+            params["thinking"] = {"type": "disabled"}
         req_hash = request_hash({"task": task, "prompt_version": tc.prompt_version, **params})
         zero = Usage()
 
