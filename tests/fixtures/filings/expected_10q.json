@@ -1,0 +1,197 @@
+{
+  "AAPL": {
+    "accession_no": "0000320193-26-000020",
+    "report_date": "2026-06-27",
+    "fiscal_year": 2026,
+    "fiscal_period": "Q3",
+    "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000020/aapl-20260627.htm",
+    "items": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-2",
+      "II-3",
+      "II-4",
+      "II-5",
+      "II-6"
+    ],
+    "item_i2_method": "heading",
+    "item_i2_min_chars": 20000,
+    "item_i2_starts": "This Item and other sections of this Qua",
+    "anchors": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-2",
+      "II-3",
+      "II-4",
+      "II-5",
+      "II-6"
+    ]
+  },
+  "MSFT": {
+    "accession_no": "0001193125-26-436133",
+    "report_date": "2026-09-30",
+    "fiscal_year": 2027,
+    "fiscal_period": "Q1",
+    "source": "https://www.sec.gov/Archives/edgar/data/789019/000119312526436133/msft-20260930.htm",
+    "items": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-2",
+      "II-5",
+      "II-6"
+    ],
+    "item_i2_method": "heading",
+    "item_i2_min_chars": 40000,
+    "item_i2_starts": "Note About Forward-Looking Statements\nTh",
+    "anchors": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-2",
+      "II-5",
+      "II-6"
+    ]
+  },
+  "JPM": {
+    "accession_no": "0001628280-26-069523",
+    "report_date": "2026-09-30",
+    "fiscal_year": 2026,
+    "fiscal_period": "Q3",
+    "source": "https://www.sec.gov/Archives/edgar/data/19617/000162828026069523/jpm-20260930.htm",
+    "items": [
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-2",
+      "II-3",
+      "II-4",
+      "II-5",
+      "II-6"
+    ],
+    "item_i2_method": "fallback",
+    "item_i2_min_chars": 290000,
+    "item_i2_starts": "Management’s Discussion and Analysis of ",
+    "anchors": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-2",
+      "II-3",
+      "II-4",
+      "II-5",
+      "II-6"
+    ]
+  },
+  "JNJ": {
+    "accession_no": "0000200406-26-000197",
+    "report_date": "2026-09-27",
+    "fiscal_year": 2026,
+    "fiscal_period": "Q3",
+    "source": "https://www.sec.gov/Archives/edgar/data/200406/000020040626000197/jnj-20260927.htm",
+    "items": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-2",
+      "II-5",
+      "II-6"
+    ],
+    "item_i2_method": "heading",
+    "item_i2_min_chars": 40000,
+    "item_i2_starts": "Results of operations\nSales to customers",
+    "anchors": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-2",
+      "II-5",
+      "II-6"
+    ]
+  },
+  "NVDA": {
+    "accession_no": "0001045810-26-000101",
+    "report_date": "2026-10-25",
+    "fiscal_year": 2027,
+    "fiscal_period": "Q3",
+    "source": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000101/nvda-20261025.htm",
+    "items": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-2",
+      "II-5",
+      "II-6"
+    ],
+    "item_i2_method": "heading",
+    "item_i2_min_chars": 40000,
+    "item_i2_starts": "Forward-Looking Statements\nThis Quarterl",
+    "anchors": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-2",
+      "II-5",
+      "II-6"
+    ]
+  },
+  "XOM": {
+    "accession_no": "0002115436-26-000020",
+    "report_date": "2026-09-30",
+    "fiscal_year": 2026,
+    "fiscal_period": "Q3",
+    "source": "https://www.sec.gov/Archives/edgar/data/2115436/000211543626000020/xom-20260930.htm",
+    "items": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-2",
+      "II-5",
+      "II-6"
+    ],
+    "item_i2_method": "heading",
+    "item_i2_min_chars": 30000,
+    "item_i2_starts": "RESULTS OF OPERATIONS\nDue to rounding, n",
+    "anchors": [
+      "I-1",
+      "I-2",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-2",
+      "II-5",
+      "II-6"
+    ]
+  }
+}

@@ -6,11 +6,12 @@ from pathlib import Path
 import pytest
 
 from filinglens.parse.chunking import chunk_text, clean_text, repeated_noise_lines
-from filinglens.parse.html_to_text import find_item_anchors, html_to_text
-from filinglens.parse.sections import split_10k
+from filinglens.parse.html_to_text import find_item_anchors, find_item_anchors_10q, html_to_text
+from filinglens.parse.sections import item_label, split_10k, split_10q, split_filing
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "filings"
 EXPECTED = json.loads((FIXTURES / "expected.json").read_text())
+EXPECTED_10Q = json.loads((FIXTURES / "expected_10q.json").read_text())
 
 
 def words(texts):
@@ -112,6 +113,52 @@ def test_real_10k_split(ticker):
     assert bool(find_item_anchors(raw)) == exp["has_anchors"]
     # no section starts inside the table of contents
     assert all(sec.char_count > 0 or item in {"1B", "6", "9", "9C"} for item, sec in s.items())
+
+
+@pytest.mark.parametrize("ticker", sorted(EXPECTED_10Q))
+def test_real_10q_split(ticker):
+    exp = EXPECTED_10Q[ticker]
+    with gzip.open(FIXTURES / f"{ticker}-10q.htm.gz") as f:
+        raw = f.read()
+    s = split_10q(html_to_text(raw))
+    assert sorted(k for k, v in s.items() if v.char_count > 0) == exp["items"]
+    assert s["I-2"].method == exp["item_i2_method"]
+    assert s["I-2"].char_count >= exp["item_i2_min_chars"]
+    assert s["I-2"].text.startswith(exp["item_i2_starts"])
+    assert sorted(find_item_anchors_10q(raw)) == exp["anchors"]
+    # MD&A is never swallowed by the financial statements or by Part II
+    assert "Quantitative and Qualitative Disclosures" not in s["I-2"].text[:200]
+    if "II-1A" in s:
+        assert s["II-1A"].char_count < s["I-2"].char_count * 10
+
+
+def test_10q_items_and_labels():
+    doc = "\n".join(
+        [
+            "PART I. FINANCIAL INFORMATION",
+            "Item 1. Financial Statements",
+            "Statements. " * 300,
+            "Item 2. Management's Discussion and Analysis",
+            "Results. " * 300,
+            "Item 3. Quantitative and Qualitative Disclosures About Market Risk",
+            "Market. " * 300,
+            "Item 4. Controls and Procedures",
+            "Controls. " * 300,
+            "PART II. OTHER INFORMATION",
+            "Item 1. Legal Proceedings",
+            "Legal. " * 300,
+            "Item 1A. Risk Factors",
+            "Risks. " * 300,
+            "Item 6. Exhibits",
+            "Exhibits. " * 300,
+        ]
+    )
+    s = split_filing("10-Q", doc)
+    assert "Results." in s["I-2"].text and "Market." not in s["I-2"].text
+    assert "Legal." in s["II-1"].text and "Statements." not in s["II-1"].text
+    assert "Risks." in s["II-1A"].text
+    assert item_label("10-Q", "II-1A") == "Part II, Item 1A"
+    assert item_label("10-K", "7") == "Item 7"
 
 
 # ---------------------------------------------------------------- chunking

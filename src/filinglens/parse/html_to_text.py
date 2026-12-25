@@ -70,18 +70,14 @@ def html_to_text(raw: bytes | str) -> str:
 _ITEM_LINK_RE = re.compile(r"^\W*item\s*(\d{1,2}[abc]?)\b", re.I)
 
 
-def find_item_anchors(raw: bytes | str) -> dict[str, str]:
-    """Map 10-K items to the HTML anchor of their heading, using the table-of-contents links.
-
-    A ToC row looks like: <tr><td><a href="#i1a">Item 1A.</a></td><td>Risk Factors</td>...
-    The item number is read from the link text or, failing that, from its table row. Only
-    anchors whose target exists in the document are returned. The first link per item wins.
-    """
+def _item_links(raw: bytes | str) -> list[tuple[str, str]]:
+    """(item, anchor) for every table-of-contents link to an existing anchor, in document
+    order. The item number is read from the link text or, failing that, from its table row."""
     text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
     tree = LexborHTMLParser(text)
     targets = {n.attributes.get("id") for n in tree.css("[id]")}
     targets |= {n.attributes.get("name") for n in tree.css("a[name]")}
-    out: dict[str, str] = {}
+    out: list[tuple[str, str]] = []
     for a in tree.css('a[href^="#"]'):
         anchor = (a.attributes.get("href") or "")[1:]
         if not anchor or anchor not in targets:
@@ -97,5 +93,38 @@ def find_item_anchors(raw: bytes | str) -> dict[str, str]:
             m = _ITEM_LINK_RE.match(_WS_RE.sub(" ", row.text(deep=True, separator=" ")).strip())
             if not m:
                 continue
-        out.setdefault(m.group(1).upper(), anchor)
+        out.append((m.group(1).upper(), anchor))
+    return out
+
+
+def find_item_anchors(raw: bytes | str) -> dict[str, str]:
+    """Map 10-K items to the HTML anchor of their heading, using the table-of-contents links.
+
+    A ToC row looks like: <tr><td><a href="#i1a">Item 1A.</a></td><td>Risk Factors</td>...
+    Only anchors whose target exists in the document are returned. The first link per item
+    wins.
+    """
+    out: dict[str, str] = {}
+    for item, anchor in _item_links(raw):
+        out.setdefault(item, anchor)
+    return out
+
+
+def _item_number(item: str) -> int:
+    return int(re.match(r"\d+", item).group())  # type: ignore[union-attr]
+
+
+def find_item_anchors_10q(raw: bytes | str) -> dict[str, str]:
+    """Map 10-Q items (I-1 ... II-6) to anchors. Part II starts at the first link to item 1A,
+    5 or 6, or where the item numbers go back down (Part II, Item 1 after Part I, Item 4)."""
+    out: dict[str, str] = {}
+    part, last = "I", 0
+    for item, anchor in _item_links(raw):
+        n = _item_number(item)
+        if part == "I" and (item in ("1A", "5", "6") or n < last):
+            part = "II"
+        if part == "II" and n < last and (f"II-{item}" in out):
+            break  # a second table of contents (or links in the text): keep the first
+        last = n
+        out.setdefault(f"{part}-{item}", anchor)
     return out
