@@ -138,3 +138,29 @@ def test_extract_splits_a_reply_cut_off_by_max_tokens():
 def test_extract_fails_on_refusal():
     out = extract_filing(FakeLlm([("", "refusal")]), INFO, CHUNKS, max_chars=10_000)
     assert out.failed == "stop_reason refusal"
+
+
+def test_batch_requests_are_exactly_what_extraction_sends():
+    """A batched reply is only used if its cache key matches the step's own first request."""
+    from filinglens.config import REPO_ROOT, Settings
+    from filinglens.extract.risk_factors import first_requests
+    from filinglens.llm.client import LlmClient
+    from filinglens.llm.pricing import load_llm_config
+
+    real = LlmClient(Settings(_env_file=None), load_llm_config(REPO_ROOT / "config"), sdk=object())
+
+    class Recorder(FakeLlm):
+        prepare = real.prepare
+
+        def complete(self, task, *, messages, accession_no=None, output_schema=None):
+            self.sent.append(real.prepare(task, messages=messages, output_schema=output_schema,
+                                          accession_no=accession_no).req_hash)  # fmt: skip
+            return super().complete(task, messages=messages, accession_no=accession_no,
+                                    output_schema=output_schema)  # fmt: skip
+
+    max_chars = len(CHUNKS[0].text) * 2 + 10  # two parts of two chunks
+    llm = Recorder([(reply(risk()), "end_turn"), (reply(risk("Other risk")), "end_turn")])
+    llm.sent = []
+    extract_filing(llm, INFO, CHUNKS, max_chars=max_chars)
+    batched = [r.req_hash for r in first_requests(real, INFO, CHUNKS, max_chars=max_chars)]
+    assert len(batched) == 2 and batched == llm.sent

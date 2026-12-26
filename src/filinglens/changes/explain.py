@@ -27,7 +27,7 @@ from filinglens.copilot.guard import GuardResult, check_report
 from filinglens.copilot.numbers import NumberFact, build_numbers_context
 from filinglens.copilot.scope import load_companies
 from filinglens.llm.budget import BudgetExceededError
-from filinglens.llm.client import LlmClient
+from filinglens.llm.client import LlmClient, PreparedRequest
 from filinglens.pipeline.ingest import StepResult
 
 log = logging.getLogger(__name__)
@@ -317,6 +317,29 @@ WHERE cr.accession_no IS NULL
                                            WHERE f2.ticker = fc.ticker))
 ORDER BY fc.ticker, fc.fiscal_year
 """
+
+
+def batch_requests(
+    conn: psycopg.Connection,
+    llm: LlmClient,
+    cfg: dict[str, Any],
+    *,
+    latest_only: bool | None = None,
+) -> list[PreparedRequest]:
+    """The first request of every report explain_changes would write, for a Message Batch."""
+    latest = cfg["explain"]["latest_only"] if latest_only is None else latest_only
+    rows = conn.execute(_TO_EXPLAIN_SQL, {"retry": False, "latest": bool(latest)}).fetchall()
+    out = []
+    for r in rows:
+        ctx = build_change_context(conn, r["accession_no"], cfg)
+        out.append(
+            llm.prepare(
+                TASK,
+                messages=[{"role": "user", "content": ctx.content}],
+                accession_no=r["accession_no"],
+            )
+        )
+    return out
 
 
 def explain_changes(
