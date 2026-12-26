@@ -19,6 +19,10 @@ changes (decoupled, free): for each known new risk factor (verified by text sear
 Item 1A, absent from the previous one), did the detector label a risk containing its key
 words `new`, and does the published what-changed report cite it?
 
+nightly (the evals_nightly DAG): retrieval and changes, then e2e if its estimated cost fits
+under --max-usd (default $2); one summary in evals/reports/<date>.md. Unchanged questions
+over unchanged data are answered from the LLM cache, so a quiet night costs about $0.
+
 Reports go to evals/reports/<date>-<mode>.md; `--save-baseline` writes evals/baseline.json.
 """
 
@@ -44,13 +48,26 @@ from filinglens.embed.embedder import get_embedder
 
 EVALS = Path(__file__).parent
 REPORTS = EVALS / "reports"
-EST_COST = {"text": 0.03, "both": 0.04, "numbers": 0.02, "out_of_scope": 0.001}  # upper, USD
+# Per answer, USD: about twice the measured averages (e2e reports of 2026-12-24/25: $0.011 to
+# $0.013 per answer); the estimate also assumes every question needs a retry.
+EST_COST = {"text": 0.025, "both": 0.03, "numbers": 0.012, "out_of_scope": 0.001}
 EST_ROUTE_COST = 0.001
 MAX_RUN_COST = 2.0  # ask the owner before anything bigger (build plan rule 3)
 REL_TOL = Decimal("0.005")
 
 
 ASK_TYPES = ("text", "numbers", "both", "out_of_scope")  # questions sent to /ask
+GATE_METRICS = ("item_recall_at_6", "fact_recall_at_6", "number_accuracy")
+GATE_MAX_DROP = 0.05  # build plan section 11: fail if retrieval recall drops > 5 points
+
+
+def gate(summary: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
+    """Metrics that fell more than GATE_MAX_DROP below the saved baseline."""
+    return [
+        f"{m}: {summary[m]:.3f} vs baseline {baseline[m]:.3f}"
+        for m in GATE_METRICS
+        if m in baseline and summary[m] < baseline[m] - GATE_MAX_DROP
+    ]
 
 
 def load_questions(*kinds: str) -> list[dict[str, Any]]:
@@ -61,6 +78,18 @@ def load_questions(*kinds: str) -> list[dict[str, Any]]:
 def _facts_in(facts: list[str], texts: list[str]) -> float:
     blob = " ".join(texts).lower()
     return sum(f.lower() in blob for f in facts) / len(facts) if facts else 1.0
+
+
+def is_quarterly(q: dict[str, Any]) -> bool:
+    """A question about a 10-Q: its text, or a quarterly figure."""
+    return q.get("form") == "10-Q" or any("fiscal_period" in e for e in q.get("expect", []))
+
+
+def expected_scope(q: dict[str, Any], company: Any) -> Scope:
+    if q.get("form") == "10-Q":
+        return Scope((company,), (q["fiscal_year"],), forms=("10-Q",),
+                     quarters=(q["fiscal_period"],))  # fmt: skip
+    return Scope((company,), (q["fiscal_year"],))
 
 
 def _close(value: Decimal, expected: Decimal, half_ulp: Decimal = Decimal(0)) -> bool:
@@ -90,7 +119,7 @@ def run_retrieval(k: int = 6) -> dict[str, Any]:
         companies = load_companies(conn)
         for q in load_questions("text"):
             detected = find_companies(q["question"], companies)
-            scope = Scope((companies[q["ticker"]],), (q["fiscal_year"],))
+            scope = expected_scope(q, companies[q["ticker"]])
             hits = search(conn, embedder, q["question"], scope, k_per_company=k)
             text_rows.append(
                 {
@@ -104,15 +133,18 @@ def run_retrieval(k: int = 6) -> dict[str, Any]:
             )
         for q in load_questions("numbers", "both"):
             for e in q["expect"]:
+                quarters = [e["fiscal_period"]] if "fiscal_period" in e else []
                 facts = fetch_numbers(
-                    conn, [companies[q["ticker"]]], [e["metric"]], fiscal_years=[e["fiscal_year"]]
-                )
+                    conn, [companies[q["ticker"]]], [e["metric"]],
+                    fiscal_years=[e["fiscal_year"]], quarters=quarters,
+                )  # fmt: skip
                 got = next((f for f in facts if f.metric == e["metric"]), None)
+                period = f"FY{e['fiscal_year']}" + (f" {quarters[0]}" if quarters else "")
                 expected = Decimal(str(e["value"]))
                 number_rows.append(
                     {
                         "id": q["id"],
-                        "metric": f"{q['ticker']} {e['metric']} FY{e['fiscal_year']}",
+                        "metric": f"{q['ticker']} {e['metric']} {period}",
                         "expected": float(expected),
                         "got": float(got.value) if got else None,
                         "number_ok": bool(got) and _close(got.value, expected),
@@ -149,7 +181,10 @@ def run_router() -> dict[str, Any]:
                     "route_ok": plan.route == q["type"],
                     "tickers_ok": q["type"] == "out_of_scope" or tickers == [q["ticker"]],
                     "metrics_ok": want_metrics <= set(plan.metrics),
+                    "form_ok": q["type"] == "out_of_scope"
+                    or ("10-Q" in plan.forms) == is_quarterly(q),
                     "metrics": plan.metrics,
+                    "forms": plan.forms,
                     "source": plan.source,
                     "cost_usd": float(plan.cost_usd),
                 }
@@ -163,6 +198,7 @@ def run_router() -> dict[str, Any]:
         "route_accuracy": sum(r["route_ok"] for r in rows) / n,
         "ticker_accuracy": sum(r["tickers_ok"] for r in rows) / n,
         "metric_accuracy": sum(r["metrics_ok"] for r in with_metrics) / len(with_metrics),
+        "form_accuracy": sum(r["form_ok"] for r in rows) / n,
         "fallbacks": sum(r["source"] != "llm" for r in rows),
         "total_cost_usd": round(sum(r["cost_usd"] for r in rows), 4),
     }
@@ -189,8 +225,12 @@ def run_e2e() -> dict[str, Any]:
             if kind in ("text", "both"):
                 chunk_cites = [c for c in r.citations if c.kind == "chunk"]
                 row["facts"] = _facts_in(q["key_facts"], [r.answer])
+                form = q.get("form", "10-K")
+                period = f"FY{q['fiscal_year']}" + (
+                    f" {q['fiscal_period']}" if form == "10-Q" else ""
+                )
                 row["citations_ok"] = bool(chunk_cites) and all(
-                    c.ticker == q["ticker"] and c.fiscal_year == q["fiscal_year"]
+                    c.ticker == q["ticker"] and c.form == form and c.period == period
                     for c in chunk_cites
                 )
                 row["cited_expected_item"] = any(c.item in q["items"] for c in chunk_cites)
@@ -323,17 +363,59 @@ def write_report(result: dict[str, Any]) -> Path:
     return path
 
 
+def e2e_estimate() -> float:
+    qs = load_questions(*ASK_TYPES)
+    # x2: a retry per question at most
+    return len(qs) * EST_ROUTE_COST + sum(EST_COST[q["type"]] for q in qs) * 2
+
+
+def run_nightly(max_usd: float = 2.0) -> tuple[Path, int]:
+    """Retrieval (gated against the baseline), changes, and e2e when it fits the cap. Returns
+    the summary report and an exit code (1 if the retrieval gate failed)."""
+    results = [run_retrieval(), run_changes()]
+    est = e2e_estimate()
+    skipped = None
+    if est <= min(max_usd, MAX_RUN_COST):
+        results.append(run_e2e())
+    else:
+        skipped = f"e2e skipped: estimated ${est:.2f} is over the nightly cap ${max_usd:.2f}"
+    for r in results:
+        write_report(r)
+    failed = gate(results[0]["summary"], json.loads((EVALS / "baseline.json").read_text()))
+    now = datetime.now(UTC)
+    lines = [f"# Nightly evals ({now:%Y-%m-%d %H:%M} UTC)", ""]
+    lines += [f"- Retrieval gate: {'FAILED: ' + '; '.join(failed) if failed else 'passed'}"]
+    if skipped:
+        lines += [f"- {skipped}"]
+    for r in results:
+        lines += ["", f"## {r['mode']}", ""]
+        lines += [f"- **{k}**: {v:.3f}" if isinstance(v, float) else f"- **{k}**: {v}"
+                  for k, v in r["summary"].items()]  # fmt: skip
+    details = ", ".join(f"{now:%Y-%m-%d}-{r['mode']}.md" for r in results)
+    lines += ["", f"Details: {details}"]
+    REPORTS.mkdir(exist_ok=True)
+    path = REPORTS / f"{now:%Y-%m-%d}.md"
+    path.write_text("\n".join(lines) + "\n")
+    return path, 1 if failed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="run_evals")
-    p.add_argument("mode", choices=["retrieval", "router", "e2e", "changes"])
+    p.add_argument("mode", choices=["retrieval", "router", "e2e", "changes", "nightly"])
+    p.add_argument("--max-usd", type=float, default=2.0, help="nightly: cap for the e2e run")
     p.add_argument("--yes", action="store_true", help="confirm the run's LLM cost")
     p.add_argument("--save-baseline", action="store_true")
+    p.add_argument(
+        "--gate", action="store_true", help="retrieval: exit 1 on a drop > 5 points vs baseline"
+    )
     args = p.parse_args(argv)
+    if args.mode == "nightly":
+        path, code = run_nightly(args.max_usd)
+        print(f"report: {path}")
+        return code
     if args.mode in ("router", "e2e"):
         qs = load_questions(*ASK_TYPES)
-        est = len(qs) * EST_ROUTE_COST
-        if args.mode == "e2e":
-            est += sum(EST_COST[q["type"]] for q in qs) * 2  # x2: a retry per question at most
+        est = e2e_estimate() if args.mode == "e2e" else len(qs) * EST_ROUTE_COST
         print(f"{args.mode}: {len(qs)} questions, estimated cost up to ${est:.2f}")
         if est > MAX_RUN_COST:
             print(f"refusing: over ${MAX_RUN_COST:.2f}; ask the owner first")
@@ -350,6 +432,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"report: {write_report(result)}")
     if args.save_baseline and args.mode == "retrieval":
         (EVALS / "baseline.json").write_text(json.dumps(result["summary"], indent=2) + "\n")
+    if args.gate and args.mode == "retrieval":
+        baseline = json.loads((EVALS / "baseline.json").read_text())
+        failed = gate(result["summary"], baseline)
+        for f in failed:
+            print(f"GATE FAILED: {f}")
+        if failed:
+            return 1
+        print(f"gate passed: no metric more than {GATE_MAX_DROP * 100:.0f} points below baseline")
     return 0
 
 
