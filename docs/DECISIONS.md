@@ -525,7 +525,40 @@ inbound ports, a budget with three alerts) with these choices:
   and `docker compose config` on the merged files. checkov 3.4.17 was run once: 35 passed, 6
   skipped with reasons in `main.tf` (KMS, replication, access logs, event notifications,
   detailed monitoring, public IP), none failed.
-- **Not done: OpenLineage.** It is optional in the plan. The tasks run in an external Python
+- **OpenLineage**: added afterwards, see D-054. (Original note:) It is optional in the plan. The tasks run in an external Python
   environment (`@task.external_python`), so Airflow's OpenLineage provider would see job-level
   runs only, without the datasets; dataset lineage would need explicit inlets and outlets on
   each task. Left for later.
+
+## D-054: OpenLineage events go to the FilingLens API, with datasets declared per task (phase 6)
+The plan's optional "lineage with OpenLineage", replacing the "not done" note in D-053.
+- **Emitter**: Airflow's OpenLineage provider 2.21.2, the version Airflow 3.4.1's constraints
+  pin (`apache-airflow[postgres,openlineage]==3.4.1` in the Airflow image). It sends a START
+  and a COMPLETE/FAIL event for every task and DAG run, namespace `filinglens`.
+- **Datasets**: the tasks run FilingLens in its own interpreter (`@task.external_python`), so
+  no extractor sees their SQL and the events would have no inputs or outputs. Each task
+  instead declares what it reads and writes in `dags/lineage_datasets.py`, and
+  `**io("<dag>.<task>", <assets>)` turns that into inlets and outlets of OpenLineage `Dataset`
+  objects, which the provider reports and Airflow ignores for scheduling. A probe DAG showed
+  both: the datasets arrived in the events and the Asset outlet still recorded its event.
+  Airflow Assets were not used for this: the provider converts only `file://` and
+  `postgres://` Asset URIs, and the DAGs' Assets are names that chain the DAGs, not tables.
+  Names follow the OpenLineage naming spec (`postgres://postgres:5432` +
+  `filinglens.<schema>.<table>`, `s3://<bucket>` + prefix; the SEC APIs by URL). A unit test
+  reads the DAG files and fails if a task has no declaration, names another task's key, a
+  table that no migration creates, or dbt sources/relations that differ from `transform/`.
+- **Receiver: the FilingLens API, not Marquez.** Marquez's images are amd64 only (so they
+  can't run on the Graviton server) and its last release, 0.50.0, is from October 2024.
+  `POST /api/v1/lineage` (the path Marquez uses, so a real OpenLineage backend is a change of
+  `AIRFLOW__OPENLINEAGE__TRANSPORT`) checks each event, stores it in `ops.lineage_events`
+  (raw payload plus the fields the graph needs; a resent event is ignored) and deletes events
+  older than 30 days. It needs `LINEAGE_API_KEY` as a bearer token: a fixed local default in
+  compose, generated on the AWS server; with no key set it accepts nothing.
+- **Graph**: `GET /lineage` (JSON or Graphviz DOT, optionally only what is upstream and
+  downstream of one dataset) and a Lineage tab in the dashboard: datasets -> task -> datasets,
+  each task colored by its latest run. It shows tasks that have run in the window; a declared
+  but never-run task is not shown.
+- **Scope**: task-level lineage. dbt_wap is one task with the dbt sources as inputs and the
+  published relations as outputs; model-to-model lineage stays in dbt's own docs. No column
+  lineage. If the API is down, Airflow logs the failed emit and the task still runs.
+  `OPENLINEAGE_DISABLED=true` turns emission off.
