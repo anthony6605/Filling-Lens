@@ -27,6 +27,10 @@ _PAGE_NO_RE = re.compile(r"^(page\s+)?\d{1,3}$|^[ivxlc]{1,6}$|^-\s*\d{1,3}\s*-$"
 _TABLE_OF_CONTENTS_LINK_RE = re.compile(r"^(back to )?table of contents$", re.I)
 
 
+def is_page_number(line: str) -> bool:
+    return bool(_PAGE_NO_RE.match(line))
+
+
 def _walk(node: LexborNode, out: list[str]) -> None:
     for child in node.iter(include_text=True):
         tag = child.tag
@@ -45,7 +49,10 @@ def _walk(node: LexborNode, out: list[str]) -> None:
             out.append("\n")
 
 
-def html_to_text(raw: bytes | str) -> str:
+def html_to_text(raw: bytes | str, *, keep_page_numbers: bool = False) -> str:
+    """Plain text, one block per line. `keep_page_numbers` keeps page-number-only lines, so an
+    annual report can be cut by page ("pages 6 through 38"); see filinglens.parse.references.
+    """
     text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
     tree = LexborHTMLParser(text)
     tree.strip_tags(_DROP_TAGS)
@@ -61,7 +68,9 @@ def html_to_text(raw: bytes | str) -> str:
         line = _WS_RE.sub(" ", line).strip()
         line = re.sub(r"^(\|\s*)+|(\s*\|)+$", "", line).strip()  # empty edge cells
         line = re.sub(r"(\s*\|\s*){2,}", " | ", line)  # runs of empty cells
-        if not line or _PAGE_NO_RE.match(line) or _TABLE_OF_CONTENTS_LINK_RE.match(line):
+        if not line or _TABLE_OF_CONTENTS_LINK_RE.match(line):
+            continue
+        if not keep_page_numbers and is_page_number(line):
             continue
         lines.append(line)
     return "\n".join(lines)

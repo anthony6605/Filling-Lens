@@ -22,8 +22,13 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from filinglens.parse.references import Document
 
 ITEM_ORDER = [
     "1", "1A", "1B", "1C", "2", "3", "4", "5", "6", "7", "7A", "8",
@@ -43,8 +48,9 @@ class Section:
     item: str
     title: str
     text: str
-    char_start: int  # offset of the section text in the full document text
-    method: str = "heading"  # heading | fallback
+    char_start: int  # offset of the section text in the text of its document
+    method: str = "heading"  # heading | fallback | reference
+    source: str | None = None  # file name of the exhibit it came from; None: the filing itself
 
     @property
     def char_count(self) -> int:
@@ -246,13 +252,14 @@ def _fill_missing(
 ) -> list[str]:
     """Fill the items of `wanted` (section key -> its _FALLBACKS title) that are shorter than
     `min_chars`: by running title after the item's heading, then by page from a
-    cross-reference index, then by running title anywhere. Returns the keys replaced."""
+    cross-reference index, then by running title anywhere. Items already filled from the
+    reference they give (filinglens.parse.references) are kept. Returns the keys replaced."""
     replaced: list[str] = []
     pages: dict[str, Section] | None = None
     for key, like in wanted.items():
         current = sections.get(key)
         have = current.char_count if current else 0
-        if have >= min_chars:
+        if have >= min_chars or (current and current.method == "reference"):
             continue
         after = current.char_start if current else 0
         found = _fallback(text, like, after)
@@ -266,14 +273,39 @@ def _fill_missing(
     return replaced
 
 
-def split_10k(text: str, *, min_chars: int = 2000) -> dict[str, Section]:
-    """Return sections keyed by item ("1A", "7", ...)."""
+def _fill_references(
+    sections: dict[str, Section],
+    text: str,
+    items: Iterable[str],
+    exhibits: list[Document] | None,
+    min_chars: int,
+    own_items: Iterable[str],
+) -> list[str]:
+    from filinglens.parse.references import fill_references  # imports Section from here
+
+    return fill_references(
+        sections, text, list(items), exhibits=exhibits, own_items=set(own_items),
+        min_chars=min_chars,
+    )  # fmt: skip
+
+
+def split_10k(
+    text: str,
+    *,
+    min_chars: int = 2000,
+    pointer_items: Iterable[str] = (),
+    exhibits: list[Document] | None = None,
+) -> dict[str, Section]:
+    """Return sections keyed by item ("1A", "7", ...). Items of `pointer_items` that only
+    point elsewhere are filled from there first (the annual report in `exhibits`, or this
+    filing); see filinglens.parse.references."""
     chain = _best_chain(_candidates(text), len(text))
     sections: dict[str, Section] = {}
     for i, c in enumerate(chain):
         end = chain[i + 1].start if i + 1 < len(chain) else len(text)
         body = text[c.body_start : end].strip()
         sections[c.item] = Section(c.item, c.title, body, c.body_start)
+    _fill_references(sections, text, pointer_items, exhibits, min_chars, _FALLBACKS)
     wanted = {item: item for item in _FALLBACKS}
     _fill_missing(sections, text, wanted, min_chars, wanted)
     return sections
@@ -321,7 +353,13 @@ def _q_chain(cands: list[_Candidate], text_len: int) -> list[_Candidate]:
     return chain[::-1]
 
 
-def split_10q(text: str, *, min_chars: int = 2000) -> dict[str, Section]:
+def split_10q(
+    text: str,
+    *,
+    min_chars: int = 2000,
+    pointer_items: Iterable[str] = (),
+    exhibits: list[Document] | None = None,
+) -> dict[str, Section]:
     """Return a 10-Q's sections keyed by part-qualified item ("I-2", "II-1A", ...)."""
     cands = [
         _Candidate(label, c.title, c.start, c.body_start)
@@ -333,6 +371,7 @@ def split_10q(text: str, *, min_chars: int = 2000) -> dict[str, Section]:
     for i, c in enumerate(chain):
         end = chain[i + 1].start if i + 1 < len(chain) else len(text)
         sections[c.item] = Section(c.item, c.title, text[c.body_start : end].strip(), c.body_start)
+    _fill_references(sections, text, pointer_items, exhibits, min_chars, _Q_FALLBACKS)
     for item in _fill_missing(sections, text, _Q_FALLBACKS, min_chars, _Q_INDEX_ITEMS):
         _cut_out(sections, item, text)
     return sections
@@ -352,10 +391,16 @@ def _cut_out(sections: dict[str, Section], item: str, text: str) -> None:
             sections[key] = Section(key, sec.title, rest, s_start, sec.method)
 
 
-def split_filing(form: str, text: str, *, min_chars: int = 2000) -> dict[str, Section]:
-    if form.startswith("10-Q"):
-        return split_10q(text, min_chars=min_chars)
-    return split_10k(text, min_chars=min_chars)
+def split_filing(
+    form: str,
+    text: str,
+    *,
+    min_chars: int = 2000,
+    pointer_items: Iterable[str] = (),
+    exhibits: list[Document] | None = None,
+) -> dict[str, Section]:
+    split = split_10q if form.startswith("10-Q") else split_10k
+    return split(text, min_chars=min_chars, pointer_items=pointer_items, exhibits=exhibits)
 
 
 def item_label(form: str, item: str) -> str:
