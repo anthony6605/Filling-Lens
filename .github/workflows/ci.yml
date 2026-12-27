@@ -46,6 +46,39 @@ jobs:
       - run: uv sync --frozen --extra ui  # the dashboard tests need streamlit
       - run: uv run pytest --cov=filinglens --cov-report=term-missing
 
+  evals:
+    # The free evals (build plan section 11): retrieval recall with local embeddings and the
+    # numbers queries, on a fixture of the eval filings. Fails if a metric drops more than
+    # 5 points below evals/baseline.json. No Claude API calls.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:1.0.0-pg16
+        env:
+          POSTGRES_USER: filinglens
+          POSTGRES_PASSWORD: filinglens
+          POSTGRES_DB: filinglens
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U filinglens"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://filinglens:filinglens@localhost:5432/filinglens
+      ANTHROPIC_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2  # no floating major tag is published
+        with:
+          version: "0.14.0"
+      - run: uv sync --frozen
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-bge-small-en-v1.5
+      - run: uv run filinglens db migrate
+      - run: uv run python -m evals.corpus load
+      - run: uv run python -m evals.run_evals retrieval --gate
+
   compose:
     runs-on: ubuntu-latest
     steps:

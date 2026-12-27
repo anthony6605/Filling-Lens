@@ -38,11 +38,11 @@ class _Unit:
 
 def repeated_noise_lines(document_text: str, min_repeats: int = 5) -> set[str]:
     """Running page headers/footers: short lines repeated across the document that look like
-    "Apple Inc. | 2026 Form 10-K | 29" or a bare "Item 1A"."""
+    "Apple Inc. | 2026 Form 10-K | 29" (or "| Q3 2026 Form 10-Q |") or a bare "Item 1A"."""
     counts = Counter(line for line in document_text.split("\n") if len(line) <= 100)
     noisy = set()
     for line, n in counts.items():
-        if _BARE_ITEM.match(line) or (n >= min_repeats and "10-K" in line):
+        if _BARE_ITEM.match(line) or (n >= min_repeats and ("10-K" in line or "10-Q" in line)):
             noisy.add(line)
     return noisy
 

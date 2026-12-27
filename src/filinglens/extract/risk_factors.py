@@ -27,9 +27,9 @@ import psycopg
 from pydantic import ValidationError
 
 from filinglens.llm.budget import BudgetExceededError
-from filinglens.llm.client import LlmClient
+from filinglens.llm.client import LlmClient, PreparedRequest
 from filinglens.llm.schemas import MAX_TITLE_CHARS, RISK_EXTRACTION_SCHEMA, RiskFactor
-from filinglens.pipeline.ingest import StepResult
+from filinglens.pipeline.ingest import StepResult, pipeline_config
 
 log = logging.getLogger(__name__)
 
@@ -193,14 +193,39 @@ def _extract_part(
         ]
 
 
+def _part_label(n: int, total: int) -> str:
+    return f", part {n} of {total}" if total > 1 else ""
+
+
+def first_requests(
+    llm: LlmClient, info: FilingInfo, chunks: Sequence[ChunkIn], *, max_chars: int
+) -> list[PreparedRequest]:
+    """The first request for each part of a filing, exactly as extract_filing sends it: what a
+    backfill submits as a Message Batch (follow-ups such as retries are sent live)."""
+    parts = split_parts(chunks, max_chars)
+    return [
+        llm.prepare(
+            TASK,
+            messages=[
+                {
+                    "role": "user",
+                    "content": build_message(info, part, part=_part_label(n, len(parts))),
+                }
+            ],
+            output_schema=RISK_EXTRACTION_SCHEMA,
+            accession_no=info.accession_no,
+        )
+        for n, part in enumerate(parts, start=1)
+    ]
+
+
 def extract_filing(
     llm: LlmClient, info: FilingInfo, chunks: Sequence[ChunkIn], *, max_chars: int
 ) -> Extraction:
     out = Extraction()
     parts = split_parts(chunks, max_chars)
     for n, part in enumerate(parts, start=1):
-        label = f", part {n} of {len(parts)}" if len(parts) > 1 else ""
-        _extract_part(llm, info, part, label, out, depth=0)
+        _extract_part(llm, info, part, _part_label(n, len(parts)), out, depth=0)
         if out.failed:
             return out
     # parts (and halves) overlap at their edges: keep the first copy of each title
@@ -224,7 +249,7 @@ SELECT m.accession_no, m.cik, m.form, c.ticker, c.name,
 FROM bronze.filing_manifest m
 JOIN silver.companies c ON c.cik = m.cik
 LEFT JOIN audit.risk_extractions x ON x.accession_no = m.accession_no
-WHERE m.status = 'staged' AND x.accession_no IS NULL
+WHERE m.status = 'staged' AND x.accession_no IS NULL AND m.form = ANY(%s)
 ORDER BY m.filed_at
 """
 _CHUNKS_SQL = """
@@ -272,6 +297,41 @@ def save_extraction(conn: psycopg.Connection, info: FilingInfo, ex: Extraction) 
         )  # fmt: skip
 
 
+def pending_filings(
+    conn: psycopg.Connection, only: Sequence[str] | None = None
+) -> list[tuple[FilingInfo, list[ChunkIn]]]:
+    """Staged filings of the extracted forms (10-K) that have no extraction yet, with their
+    Item 1A chunks."""
+    forms = pipeline_config().get("extract_risk_forms", ["10-K"])
+    rows = conn.execute(_PENDING_SQL, (forms,)).fetchall()
+    if only is not None:
+        rows = [r for r in rows if r["accession_no"] in set(only)]
+    out = []
+    for row in rows:
+        info = FilingInfo(
+            row["accession_no"], row["cik"], row["ticker"], row["name"], row["form"],
+            row["fiscal_year"],
+        )  # fmt: skip
+        chunks = [
+            ChunkIn(r["chunk_id"], r["text"])
+            for r in conn.execute(_CHUNKS_SQL, (info.accession_no,))
+        ]
+        out.append((info, chunks))
+    return out
+
+
+def batch_requests(
+    conn: psycopg.Connection, llm: LlmClient, *, max_chars: int = DEFAULT_MAX_CHARS
+) -> list[PreparedRequest]:
+    """First requests of every pending extraction, for a Message Batch."""
+    return [
+        req
+        for info, chunks in pending_filings(conn)
+        if chunks
+        for req in first_requests(llm, info, chunks, max_chars=max_chars)
+    ]
+
+
 def extract_risks(
     conn: psycopg.Connection,
     llm: LlmClient,
@@ -282,20 +342,10 @@ def extract_risks(
     """Extract risk factors for every staged filing that has no extraction yet. A filing with
     no Item 1A chunks gets a failed extraction (the audit then reports the missing section).
     Stops at the monthly budget; filings not reached stay staged for the next run."""
-    rows = conn.execute(_PENDING_SQL).fetchall()
-    if only is not None:
-        rows = [r for r in rows if r["accession_no"] in set(only)]
-    result = StepResult(rows_in=len(rows))
+    pending = pending_filings(conn, only)
+    result = StepResult(rows_in=len(pending))
     cost = Decimal(0)
-    for row in rows:
-        info = FilingInfo(
-            row["accession_no"], row["cik"], row["ticker"], row["name"], row["form"],
-            row["fiscal_year"],
-        )  # fmt: skip
-        chunks = [
-            ChunkIn(r["chunk_id"], r["text"])
-            for r in conn.execute(_CHUNKS_SQL, (info.accession_no,))
-        ]
+    for info, chunks in pending:
         if not chunks:
             save_extraction(conn, info, Extraction(failed="no Item 1A chunks to extract from"))
             result.rows_rejected += 1

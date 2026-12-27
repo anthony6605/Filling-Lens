@@ -62,7 +62,11 @@ def _run_step(step: str, reprocess: bool = False) -> int:
         else:
             from filinglens.edgar.client import EdgarClient
 
-            fn = {"list": ingest.list_filings, "download": ingest.download_filings}[step]
+            fn = {
+                "list": ingest.list_filings,
+                "download": ingest.download_filings,
+                "exhibits": ingest.download_exhibits,
+            }[step]
             result = fn(conn, EdgarClient())
         ingest.record_run(conn, "cli", step, None, result, status=status)
     print(
@@ -119,6 +123,81 @@ def _cmd_changes(args: argparse.Namespace) -> int:
     print(
         f"{args.changes_command}: in={result.rows_in} out={result.rows_out}"
         f" rejected={result.rows_rejected} {json.dumps(result.detail, default=str)[:1500]}"
+    )
+    return 0
+
+
+ASK_OWNER_ABOVE_USD = 2  # build plan: ask the owner before a run that could cost more
+
+
+def _cmd_batch(args: argparse.Namespace) -> int:
+    from decimal import Decimal
+
+    from filinglens.db.connection import connect
+    from filinglens.llm import batch
+    from filinglens.llm.client import LlmClient
+    from filinglens.pipeline.ingest import pipeline_config, record_run
+
+    llm = LlmClient()
+    if args.batch_command == "list":
+        with connect(autocommit=True) as conn:
+            rows = conn.execute(
+                "SELECT batch_id, task, n_requests, status, succeeded, failed, cost_usd,"
+                " submitted_at FROM ops.llm_batches ORDER BY submitted_at DESC LIMIT 20"
+            ).fetchall()
+        for r in rows:
+            print(" ".join(str(r[k]) for k in r))
+        return 0
+    if args.batch_command == "collect":
+        b = batch.wait(llm, args.batch_id, poll_seconds=args.poll)
+        out = batch.collect(llm, b.id)
+        print(f"collected {b.id}: {out.succeeded} ok, {out.failed} failed, ${out.cost_usd:.4f}")
+        return 0
+
+    with connect(autocommit=True) as conn:
+        if args.batch_command == "extract":
+            from filinglens.extract.risk_factors import batch_requests
+
+            cfg = pipeline_config()
+            max_chars = int(cfg["risk_extraction_max_chars"])
+            requests = batch_requests(conn, llm, max_chars=max_chars)
+        else:
+            from filinglens.changes.detector import changes_config
+            from filinglens.changes.explain import batch_requests
+
+            ccfg = changes_config()
+            requests = batch_requests(conn, llm, ccfg, latest_only=not args.all)
+        plan = batch.plan_batch(llm, requests)
+        print(
+            f"{args.batch_command}: {plan.n} requests to send, {plan.cached} already cached;"
+            f" worst case ${plan.worst_case_usd:.2f} at the batch price"
+        )
+        if args.dry_run:
+            return 0
+        if plan.worst_case_usd > Decimal(ASK_OWNER_ABOVE_USD) and not args.yes:
+            print(f"Over ${ASK_OWNER_ABOVE_USD}: rerun with --yes once the owner has agreed.")
+            return 2
+        out = batch.run_batch(llm, requests, poll_seconds=args.poll)
+        print(
+            f"batch: {out.succeeded} ok, {out.failed} failed, ${out.cost_usd:.4f}"
+            f" ({', '.join(out.batch_ids) or 'nothing sent'})"
+        )
+        # the ordinary step: batch replies come from the cache, the rest go live
+        if args.batch_command == "extract":
+            from filinglens.extract.risk_factors import extract_risks
+
+            result = extract_risks(conn, llm, max_chars=max_chars)
+            step = "extract"
+        else:
+            from filinglens.changes.explain import explain_changes
+
+            result = explain_changes(conn, llm, ccfg, latest_only=not args.all)
+            step = "changes_explain"
+        result.detail["batch"] = {"ids": out.batch_ids, "cost_usd": float(out.cost_usd)}
+        record_run(conn, "cli", step, None, result)
+    print(
+        f"{step}: in={result.rows_in} out={result.rows_out} rejected={result.rows_rejected}"
+        f" {json.dumps(result.detail, default=str)[:800]}"
     )
     return 0
 
@@ -224,7 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ingest = sub.add_parser("ingest", help="run pipeline steps without Airflow")
-    ingest.add_argument("step", choices=[*INGEST_STEPS, "process", "all"],
+    ingest.add_argument("step", choices=[*INGEST_STEPS, "exhibits", "process", "all"],
                         help="process = stage + extract + publish")  # fmt: skip
     ingest.add_argument("--reprocess", action="store_true", help="re-stage published filings")
     ingest.set_defaults(func=_cmd_ingest)
@@ -241,6 +320,24 @@ def build_parser() -> argparse.ArgumentParser:
     explain.add_argument("--all", action="store_true", help="every comparison, not just the latest")
     explain.add_argument("--retry", action="store_true", help="retry reports the guard blocked")
     changes.set_defaults(func=_cmd_changes)
+
+    bt = sub.add_parser("batch", help="backfill LLM work as Message Batches (half price)")
+    bt_sub = bt.add_subparsers(dest="batch_command", required=True)
+    for name, text in (
+        ("extract", "batch the pending risk extractions, then run the extract step"),
+        ("explain", "batch the pending what-changed reports, then write them"),
+    ):
+        p = bt_sub.add_parser(name, help=text)
+        p.add_argument("--dry-run", action="store_true", help="count and price; send nothing")
+        p.add_argument("--yes", action="store_true", help="allow a worst case over $2")
+        p.add_argument("--poll", type=float, default=60, help="seconds between status checks")
+        if name == "explain":
+            p.add_argument("--all", action="store_true", help="every comparison, not the latest")
+    col = bt_sub.add_parser("collect", help="wait for a submitted batch and store its results")
+    col.add_argument("batch_id")
+    col.add_argument("--poll", type=float, default=60)
+    bt_sub.add_parser("list", help="recent batches")
+    bt.set_defaults(func=_cmd_batch)
 
     sub.add_parser(
         "wap", help="dbt Write-Audit-Publish: build + test in audit, publish to gold if all pass"

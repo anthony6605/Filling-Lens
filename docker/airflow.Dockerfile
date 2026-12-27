@@ -14,6 +14,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 COPY config ./config
 COPY transform ./transform
+COPY evals ./evals
 RUN uv sync --frozen --no-dev --no-editable \
     && chown -R airflow:0 /opt/filinglens
 # Bake the embedding model into the image (read-only at run time, no download on startup).

@@ -15,6 +15,14 @@ import streamlit as st
 from filinglens import __version__
 from filinglens.product.ui import Api, ApiError, cut, growth, linkify, pct, pp, usd
 
+CHANGE_NAMES = {
+    "stat": "section statistics",
+    "new": "new risk factor",
+    "removed": "removed",
+    "rewritten": "rewritten",
+    "added": "added paragraph",
+}
+
 # Reference data-viz palette, categorical slots 1-3 (validated as a set, all pairs) and the
 # single sequential hue for magnitudes.
 SERIES = ["#257de0", "#f47230", "#00b894"]
@@ -109,10 +117,18 @@ def render_answer(res: dict) -> None:
     if chunks:
         with st.expander(f"Sources ({len(chunks)} filing excerpts)"):
             for c in chunks:
+                period = c.get("period") or f"FY{c['fiscal_year']}"
                 st.markdown(
                     f"**[{c['ref']}]({c['sec_url']})** {c['ticker']} {c['form'] or ''} "
-                    f"FY{c['fiscal_year']} · {c['section_title'] or 'Item ' + str(c['item'])}"
+                    f"{period} · {c['section_title'] or 'Item ' + str(c['item'])}"
                 )
+                st.caption(cut(c.get("snippet"), 400))
+    changes = [c for c in res["citations"] if c["kind"] == "change"]
+    if changes:
+        with st.expander(f"What changed versus the previous 10-K ({len(changes)} cited)"):
+            for c in changes:
+                what = CHANGE_NAMES.get(c.get("change"), c.get("change"))
+                st.markdown(f"**[{c['ref']}]({c['sec_url']})** {c['ticker']} · {what}")
                 st.caption(cut(c.get("snippet"), 400))
 
 

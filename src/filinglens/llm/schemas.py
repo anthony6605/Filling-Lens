@@ -23,7 +23,9 @@ RiskCategory = Literal[
     "macro", "competition", "regulatory", "legal", "supply_chain",
     "cyber", "financial", "operational", "esg", "other",
 ]  # fmt: skip
-MAX_SUMMARY_WORDS = 40
+# The prompt asks for at most 40 words; the check allows some slack, so a 41-word summary
+# doesn't block a whole filing (D-048).
+MAX_SUMMARY_WORDS = 50
 MAX_TITLE_CHARS = 300
 
 

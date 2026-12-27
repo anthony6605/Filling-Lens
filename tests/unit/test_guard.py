@@ -177,3 +177,39 @@ def test_a_wrong_number_next_to_a_date_still_fails():
         " [f:MSFT:operating_margin:FY2026]."
     )
     assert not check_answer(a, {}, facts=FACTS).passed
+
+
+def test_quarter_fact_ids_and_risk_counts():
+    from decimal import Decimal
+
+    from filinglens.copilot.numbers import NumberFact
+
+    def fact(ref, value, unit):
+        return NumberFact(ref, "MSFT", "Microsoft", "m", "M", 2027, Decimal(value), unit, "", "")
+
+    facts = {
+        "f:MSFT:revenue:FY2027Q1": fact("f:MSFT:revenue:FY2027Q1", "92279000000", "USD"),
+        "f:MSFT:revenue_change:FY2025Q1-FY2027Q1": fact(
+            "f:MSFT:revenue_change:FY2025Q1-FY2027Q1", "40.2", "percent"
+        ),
+        "f:MSFT:new_risk_count:FY2026": fact("f:MSFT:new_risk_count:FY2026", "3", "count"),
+    }
+    a = (
+        "Revenue was $92.3 billion in Q1 [f:MSFT:revenue:FY2027Q1], up 40.2% over two years "
+        "[f:MSFT:revenue_change:FY2025Q1-FY2027Q1]. The 10-K added 3 new risk factors "
+        "[f:MSFT:new_risk_count:FY2026]."
+    )
+    r = check_answer(a, {}, "", facts)
+    assert r.passed, r.errors
+    assert r.cited_facts == list(facts)
+    assert not check_answer("It added 4 risk factors [f:MSFT:new_risk_count:FY2026].", {}, "",
+                            facts).passed  # fmt: skip
+
+
+def test_change_sources_can_be_cited():
+    extra = {"r:1": "Tariffs. New tariffs of 25% on imports could raise costs."}
+    r = check_answer("Apple added a tariff risk, citing tariffs of 25% [r:1].", CTX, "", {}, extra)
+    assert r.passed, r.errors
+    assert r.cited_sources == ["r:1"]
+    assert not check_answer("Apple added a tariff risk [r:2].", CTX, "", {}, extra).passed
+    assert not check_answer("Tariffs of 30% [r:1].", CTX, "", {}, extra).passed

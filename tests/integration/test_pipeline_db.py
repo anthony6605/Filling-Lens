@@ -168,3 +168,121 @@ def test_question_without_company_skips_the_answer_call(loaded):
         r = answer_question(conn, llm, HashEmbedder(), "What are the biggest risks?")
     assert r.route == "needs_company"
     assert [q["model"] for q in sdk.requests] == ["claude-haiku-5-5"]  # the router only
+
+
+def test_10q_is_published_without_extraction_and_searched_separately(loaded):
+    from filinglens.copilot.scope import Scope
+    from filinglens.extract.risk_factors import _PENDING_SQL
+
+    pg_url, _, _ = loaded
+    with gzip.open(FIX / "AAPL-10q.htm.gz") as f:
+        store = DictStore({"k/aapl-q.htm": f.read()})
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        conn.execute(
+            "INSERT INTO bronze.filing_manifest (accession_no, cik, form, filed_at, report_date,"
+            " primary_doc, object_key, status) VALUES ('acc-q3', '0000320193', '10-Q',"
+            " '2026-07-31', '2026-06-27', 'aapl-q.htm', 'k/aapl-q.htm', 'downloaded')"
+        )
+        assert ingest.stage_filings(conn, store, HashEmbedder()).rows_out == 1
+        pending = conn.execute(_PENDING_SQL, (["10-K"],)).fetchall()
+        assert "acc-q3" not in {r["accession_no"] for r in pending}  # no LLM call for 10-Qs
+        result = audit_and_publish(conn, require_risks=True)  # risks are a 10-K rule only
+        assert (result.rows_out, result.rows_rejected) == (1, 0)
+        row = conn.execute(
+            "SELECT fiscal_year, fiscal_period, count(*) n FROM silver.chunks"
+            " WHERE accession_no = 'acc-q3' GROUP BY 1, 2"
+        ).fetchone()
+        assert (row["fiscal_year"], row["fiscal_period"]) == (2026, "Q3") and row["n"] > 10
+
+        apple = resolve_scope(conn, "Apple").companies
+        q = "supply chain suppliers components"
+        annual = search(conn, HashEmbedder(), q, Scope(apple, ()))
+        assert annual and {(h.form, h.fiscal_year) for h in annual} == {("10-K", 2026)}
+        quarterly = search(conn, HashEmbedder(), q, Scope(apple, (), ("1A",), forms=("10-Q",)))
+        assert quarterly and {h.accession_no for h in quarterly} == {"acc-q3"}
+        assert {h.period for h in quarterly} == {"FY2026 Q3"}
+        assert "II-1A" in {h.item for h in quarterly}  # 10-K item 1A mapped to Part II 1A
+
+
+class FakeEdgar:
+    """Serves fixture documents by file name and stores them where the client would."""
+
+    def __init__(self, store: DictStore, docs: dict[str, bytes]):
+        self.store, self.docs, self.urls = store, docs, []
+
+    def fetch(self, url, *, ttl=None, key=None):
+        from types import SimpleNamespace
+
+        self.urls.append(url)
+        name = url.rsplit("/", 1)[1]
+        data = self.docs.get(name, b"<html></html>" if name.endswith("-index.htm") else None)
+        if data is None:
+            raise KeyError(url)
+        if key:
+            self.store.objects[key] = data
+        return SimpleNamespace(data=data)
+
+
+def test_annual_report_exhibit_fills_the_items_it_holds(loaded):
+    """Wells Fargo's 10-K points to its annual report (Exhibit 13) for Items 1A and 7: the
+    exhibit is found in the filing index and downloaded, the failed filing is staged again,
+    and its sections come from the exhibit, with citations linking to it."""
+    from filinglens.copilot.scope import Scope
+
+    pg_url, _, _ = loaded
+    acc, cik = "0000072971-26-000133", "0000072971"
+    key = f"bronze/filings/{cik}/{acc}/wfc-20251231_d2.htm"
+    with gzip.open(FIX / "WFC-10k.htm.gz") as f:
+        store = DictStore({key: f.read()})
+    docs = {}
+    for name, fixture in [(f"{acc}-index.htm", "WFC-10k-index"), ("wfc-20251231.htm",
+                          "WFC-10k-ex13")]:  # fmt: skip
+        with gzip.open(FIX / f"{fixture}.htm.gz") as f:
+            docs[name] = f.read()
+    client = FakeEdgar(store, docs)
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        conn.execute(
+            "INSERT INTO silver.companies (cik, ticker, name, fiscal_year_end) VALUES"
+            " (%s, 'WFC', 'Wells Fargo & Company', '1231') ON CONFLICT DO NOTHING",
+            (cik,),
+        )
+        conn.execute(
+            "INSERT INTO bronze.filing_manifest (accession_no, cik, form, filed_at, report_date,"
+            " primary_doc, object_key, status, error) VALUES (%s, %s, '10-K', '2026-02-24',"
+            " '2025-12-31', 'wfc-20251231_d2.htm', %s, 'failed', 'audit: item 1A has 229 chars')",
+            (acc, cik, key),
+        )
+        found = ingest.download_exhibits(conn, client)
+        assert found.rows_out == 1 and found.rows_rejected == 0
+        row = conn.execute(
+            "SELECT exhibit_docs, status FROM bronze.filing_manifest WHERE accession_no=%s", (acc,)
+        ).fetchone()
+        assert row == {"exhibit_docs": ["wfc-20251231.htm"], "status": "downloaded"}
+        assert f"bronze/filings/{cik}/{acc}/wfc-20251231.htm" in store.objects
+        # every filing's index is read once
+        n = len(client.urls)
+        assert ingest.download_exhibits(conn, client).rows_in == 0 and len(client.urls) == n
+
+        assert ingest.stage_filings(conn, store, HashEmbedder()).rows_out == 1
+        sections = {
+            r["item"]: r
+            for r in conn.execute(
+                "SELECT item, method, source_doc, anchor, char_count FROM audit.filing_sections"
+                " WHERE accession_no=%s",
+                (acc,),
+            )
+        }
+        for item in ("1A", "7"):
+            assert sections[item]["method"] == "reference"
+            assert sections[item]["source_doc"] == "wfc-20251231.htm"
+            assert sections[item]["anchor"] is None and sections[item]["char_count"] > 50_000
+        assert sections["2"]["source_doc"] is None  # Item 2 is in the 10-K itself
+
+        result = audit_and_publish(conn, require_risks=False)
+        assert (result.rows_out, result.rows_rejected) == (1, 0)
+        wfc = resolve_scope(conn, "WFC").companies
+        hits = search(conn, HashEmbedder(), "investment risk", Scope(wfc, (), ("1A",)))
+        assert hits and {h.item for h in hits} == {"1A"}
+        assert {h.sec_url for h in hits} == {
+            "https://www.sec.gov/Archives/edgar/data/72971/000007297126000133/wfc-20251231.htm"
+        }
