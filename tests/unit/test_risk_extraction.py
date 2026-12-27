@@ -61,8 +61,9 @@ def test_schema_follows_structured_output_rules():
 
 def test_risk_factor_rules():
     RiskFactor.model_validate(risk())
-    with pytest.raises(ValidationError, match="41 words"):
-        RiskFactor.model_validate(risk(summary="word " * 41))
+    RiskFactor.model_validate(risk(summary="word " * 41))  # the prompt's 40, with slack
+    with pytest.raises(ValidationError, match="51 words"):
+        RiskFactor.model_validate(risk(summary="word " * 51))
     with pytest.raises(ValidationError):
         RiskFactor.model_validate(risk(category="weather"))
     with pytest.raises(ValidationError):
@@ -107,12 +108,12 @@ def test_extract_maps_local_ids_to_chunk_ids():
 
 
 def test_extract_retries_once_with_the_errors():
-    bad = reply(risk(summary="word " * 50))
+    bad = reply(risk(summary="word " * 60))
     llm = FakeLlm([(bad, "end_turn"), (reply(risk()), "end_turn")])
     out = extract_filing(llm, INFO, CHUNKS, max_chars=10_000)
     assert out.n_calls == 2 and out.errors == [] and len(out.risks) == 1
     retry = llm.calls[1]["messages"][-1]["content"]
-    assert "failed these checks" in retry and "50 words" in retry
+    assert "failed these checks" in retry and "60 words" in retry
 
 
 def test_extract_keeps_second_reply_problems_for_the_audit():
