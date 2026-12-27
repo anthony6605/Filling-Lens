@@ -43,7 +43,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2  # no floating major tag is published
         with:
           version: "0.14.0"
-      - run: uv sync --frozen
+      - run: uv sync --frozen --extra ui  # the dashboard tests need streamlit
       - run: uv run pytest --cov=filinglens --cov-report=term-missing
 
   compose:

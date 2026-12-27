@@ -557,6 +557,8 @@ dependencies = [
 
 [package.optional-dependencies]
 ui = [
+    { name = "altair" },
+    { name = "pandas" },
     { name = "streamlit" },
 ]
 
@@ -571,6 +573,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "altair", marker = "extra == 'ui'", specifier = ">=6.4.0,<7" },
     { name = "anthropic", specifier = ">=2.25.0,<3" },
     { name = "boto3", specifier = ">=1.45.7,<2" },
     { name = "dbt-core", specifier = ">=1.12.8,<1.13" },
@@ -578,6 +581,7 @@ requires-dist = [
     { name = "dbt-postgres", specifier = ">=1.11.0,<1.12" },
     { name = "fastapi", specifier = ">=0.168.4,<0.169" },
     { name = "httpx", specifier = ">=0.29.0,<0.30" },
+    { name = "pandas", marker = "extra == 'ui'", specifier = ">=3.1.2,<4" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.11,<4" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
     { name = "pydantic-settings", specifier = ">=2.16.4,<3" },

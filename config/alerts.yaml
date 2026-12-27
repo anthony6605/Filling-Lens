@@ -1,4 +1,6 @@
 # Watchlist and the 8-K items that trigger an email.
+# Emails go to ALERT_EMAIL_TO through SMTP_* in .env; with SMTP_HOST empty they are printed
+# to the log instead.
 watchlist: [AAPL, MSFT, NVDA]
 
 eight_k_items:
@@ -9,3 +11,15 @@ eight_k_items:
 
 # Also alert on new periodic reports (with their what-changed report).
 periodic_forms: [10-K, 10-Q]
+
+# Only filings filed in the last N days can trigger an alert, so the first run (or a
+# backfill) doesn't send one email per old filing.
+max_age_days: 3
+
+# A new 10-K's alert waits up to this long (after the filing is listed) for its what-changed
+# report; after that it is sent without one. Forms we don't download (10-Q until phase 5)
+# never wait.
+report_wait_hours: 24
+
+# A failed send is retried on later runs, up to this many attempts in total.
+max_attempts: 3

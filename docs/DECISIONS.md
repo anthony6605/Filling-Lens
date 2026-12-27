@@ -281,3 +281,49 @@ word-level similarity, which also catches moved paragraphs (>= 0.90 unchanged, 0
 rewritten). Pairs are consecutive published 10-Ks per ticker (a predecessor CIK's filings count
 for its successor). Re-publishing either filing deletes the comparison (foreign keys cascade),
 and bumping `detector_version` in config/changes.yaml recomputes all of them.
+
+## D-036: The dashboard reads everything through the API (phase 4)
+The Streamlit app calls the FastAPI service (`API_URL`, `http://api:8020` in compose) for
+every number and text it shows; it has no database connection. One code path serves the API,
+the dashboard and any other client, and the dashboard can only show what the API would. Its
+helpers (API client, citation links, formatting) live in `filinglens.product.ui` rather than
+`app/`, because `streamlit run app/dashboard.py` puts `app/` (not the repo root) on
+`sys.path`. The dashboard is tested headless with `streamlit.testing` against API responses
+recorded from the dev database (`tests/fixtures/api`).
+
+## D-037: Company snapshot: published data in gold, live fields from the API (phase 4)
+The plan puts latest numbers, last filing dates and open alerts in `mart_company_snapshot`.
+dbt only runs after a 10-K is published or XBRL is refreshed, so 8-K/10-Q filing dates and
+alerts in a gold table would go stale between runs. The mart holds what only the pipeline
+changes (latest annual numbers, latest risk profile, latest compared 10-K); `GET /companies`
+adds the newest filing date per form from `bronze.filing_manifest` and the alerts sent for
+filings in the last 30 days from `ops.alerts`, at request time. Alerts have no open/closed
+state (there are no user accounts), so "open alerts" became "alerts in the last 30 days".
+
+## D-038: Alert rules (phase 4)
+- No LLM: 8-K alerts list the filing's item codes (we keep 8-K metadata only); 10-K alerts
+  reuse the published what-changed report, which already passed the guard.
+- Only filings filed in the last `max_age_days` (3) can alert, so the first run, or a backfill
+  of 50 companies, doesn't email one alert per old filing.
+- A new 10-K's alert waits up to `report_wait_hours` (24) after it is listed for its
+  what-changed report, then goes out without it. Forms we don't download (10-Q until
+  phase 5) don't wait.
+- One alert per accession number (UNIQUE in `ops.alerts`). The row is written before the
+  email is sent; a failed send is retried on later runs up to `max_attempts` (3). If the
+  process dies between sending and marking the row sent, the next run sends it again: at
+  least once, never silently dropped.
+- 8-K/A amendments with a watched item alert too (labelled "amendment"); a predecessor CIK's
+  filing alerts under its successor's ticker.
+- `filinglens alerts test` sends the newest real 8-K with a watched item, marked `[TEST]`, and
+  does not record it, so it never blocks the real alert.
+
+## D-039: API details beyond the plan (phase 4)
+- Two extra read endpoints: `GET /changes` (filings with a comparison, newest first: the
+  dashboard's list) and `GET /alerts`.
+- `GET /companies/{ticker}/financials?period=annual|quarterly`.
+- Margins and growth are returned in percent (`*_pct`) and margin changes in percentage
+  points (`*_change_pp`); gold stores ratios. Each value carries its XBRL concept and the
+  filing it came from.
+- `GET /companies/{ticker}/risks` also returns each risk factor's change status versus the
+  previous 10-K, links to its evidence chunks, and the risks removed since the prior 10-K.
+- `POST /feedback` returns 201, and 404 for an unknown `answer_id`.
