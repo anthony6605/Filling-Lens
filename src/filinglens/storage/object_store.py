@@ -11,14 +11,23 @@ from filinglens.config import Settings, get_settings
 
 
 def s3_client(settings: Settings | None = None) -> BaseClient:
+    """RustFS (or any S3-compatible endpoint) with its keys, or real S3 when the endpoint is
+    empty. Empty keys mean boto3's default credentials: on AWS, the server's IAM role."""
     s = settings or get_settings()
+    keys = {}
+    if s.s3_access_key is not None and s.s3_secret_key is not None:
+        keys = {
+            "aws_access_key_id": s.s3_access_key.get_secret_value(),
+            "aws_secret_access_key": s.s3_secret_key.get_secret_value(),
+        }
+    # path-style URLs for RustFS; AWS S3 picks virtual-hosted URLs itself
+    style = "path" if s.s3_endpoint_url else "auto"
     return boto3.client(
         "s3",
-        endpoint_url=s.s3_endpoint_url or None,  # None -> real AWS S3
-        aws_access_key_id=s.s3_access_key.get_secret_value(),
-        aws_secret_access_key=s.s3_secret_key.get_secret_value(),
+        endpoint_url=s.s3_endpoint_url,  # None -> real AWS S3
         region_name=s.s3_region,
-        config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 5}),
+        config=Config(s3={"addressing_style": style}, retries={"max_attempts": 5}),
+        **keys,
     )
 
 

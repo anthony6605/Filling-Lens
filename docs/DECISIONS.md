@@ -474,3 +474,58 @@ Review's subsection titles.
   Ending that fallback at "Controls and Procedures" would fix it but shortens Intel's and
   Morgan Stanley's; the item is searchable, not required, and not extracted.
 
+
+## D-053: AWS is one Graviton EC2 server running the same Compose stack (phase 6)
+The build plan asks for "Terraform for AWS (S3, EC2 or ECS, IAM, SSM, budget alarm), like
+RiskCoin". `infra/` follows RiskCoin's shape (one EC2 server, an S3 bucket, an IAM role, no
+inbound ports, a budget with three alerts) with these choices:
+- **EC2, not ECS.** The stack is six services and two one-shot init jobs on one Compose
+  network, with Airflow's LocalExecutor and a Postgres that holds every layer. ECS would need RDS (or EFS for
+  Postgres), a load balancer and a task definition per service: several times the cost and a
+  second way to run the stack. One server runs `docker compose` with
+  `docker-compose.aws.yml` on top, so the cloud runs the same files as the laptop.
+- **Graviton (`t4g.large`, arm64, 2 vCPU, 8 GB).** The images are built for arm64 on the Mac, so
+  the server builds the same images; the stack idles at about 1.8 GB (API 614 MB with the
+  embedding model, scheduler 543 MB), and 4 GB of swap covers image builds and embedding peaks.
+  `t4g.large` costs about $49/month (on-demand, us-east-1), x86 `t3.large` about $61.
+  CPU credits are `standard`: a long embedding run slows down instead of billing extra.
+- **S3 replaces RustFS** on the server: `S3_ENDPOINT_URL` and the S3 keys are empty, so boto3
+  uses the instance role (IMDSv2, hop limit 2 so containers reach it). The settings now accept
+  empty values (`s3_client` passes keys only when both are set). RustFS stays in the base file
+  behind a `local-store` profile.
+- **No inbound ports.** The security group has no ingress; egress is TCP 443, 80 (Ubuntu
+  mirrors) and 587 (SMTP alerts). The owner reaches the dashboard, API and Airflow by Session
+  Manager port forwarding (`make cloud-tunnel p=8502`), and every host port is bound to
+  127.0.0.1. The server keeps a public IPv4 address for outbound traffic ($3.65/month) instead
+  of a NAT gateway (about $33/month).
+- **Secrets in SSM Parameter Store, not in Terraform.** `filinglens cloud secrets` copies the
+  Claude key, the SEC User-Agent and the SMTP settings from `.env` to SecureString parameters
+  under `/filinglens/`; the server reads them at each deploy into its own `.env` (mode 600).
+  Terraform never sees them, so they are not in its state. Postgres and Airflow passwords and
+  the Fernet key are generated on the server and never leave it.
+- **Releases through S3.** The repo is private, so the server cannot clone it (RiskCoin's server
+  clones a public repo). `make cloud-deploy` uploads `git archive HEAD` (committed files only:
+  no `.env`, no data) to `releases/<sha>.tar.gz`, points `releases/current` at it, and runs the
+  server's deploy script through SSM Run Command. The server keeps the live release and the
+  two newest.
+- **Seed instead of a second backfill.** `make cloud-seed` copies the local `bronze/` and
+  `cache/` objects with their metadata (1.43 GB; the SEC cache's `fetched-at` decides freshness)
+  and a `pg_dump -Fc` (141 MB) of the local database. The first deploy restores the dump when
+  `silver.companies` doesn't exist, so the server starts with all 50 companies and no Claude
+  call or SEC download is repeated. A restore that fails halfway is not retried: the database
+  is then not empty (README, "Phase 6").
+- **Backups**: `pg_dump -Fc` to `backups/` at 05:15 UTC by cron; a lifecycle rule deletes them
+  after 14 days. The bucket is versioned; old versions expire after 7 days.
+- **The server is not replaced by Terraform** on a new Ubuntu image or an edited `user_data`
+  (`ignore_changes`): the database lives on its disk.
+- **Docker from Docker's apt repository**, not Ubuntu's `docker.io`: `docker-compose.aws.yml`
+  uses the `!override` merge tag, which older Compose releases don't know.
+- **Checks without an account**: `make infra-check` and CI run `terraform fmt`/`validate`,
+  tflint with the AWS ruleset, shellcheck on the server scripts and the rendered `user_data`,
+  and `docker compose config` on the merged files. checkov 3.4.17 was run once: 35 passed, 6
+  skipped with reasons in `main.tf` (KMS, replication, access logs, event notifications,
+  detailed monitoring, public IP), none failed.
+- **Not done: OpenLineage.** It is optional in the plan. The tasks run in an external Python
+  environment (`@task.external_python`), so Airflow's OpenLineage provider would see job-level
+  runs only, without the datasets; dataset lineage would need explicit inlets and outlets on
+  each task. Left for later.

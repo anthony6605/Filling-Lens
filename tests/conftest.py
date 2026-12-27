@@ -9,6 +9,24 @@ from dotenv import dotenv_values
 
 from filinglens.config import REPO_ROOT, Settings
 
+# dbt loads the repo's .env into os.environ when it is imported (also while test modules are
+# collected) and on every run (dbt/cli/main.py: load_dotenv(find_dotenv(usecwd=True))). Drop
+# what it adds around each test, or a developer's FILINGLENS_ENV=full leaks into tests that
+# expect the defaults. Variables set before pytest started are kept.
+_DOTENV_ONLY = set(dotenv_values(REPO_ROOT / ".env")) - set(os.environ)
+
+
+def _drop_dotenv_vars() -> None:
+    for k in _DOTENV_ONLY:
+        os.environ.pop(k, None)
+
+
+@pytest.fixture(autouse=True)
+def _no_dotenv_in_environ() -> Iterator[None]:
+    _drop_dotenv_vars()
+    yield
+    _drop_dotenv_vars()
+
 
 @pytest.fixture
 def settings(tmp_path) -> Settings:

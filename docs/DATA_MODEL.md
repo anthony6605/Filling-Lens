@@ -14,6 +14,12 @@ One PostgreSQL 16 database with pgvector. Schemas:
 Raw files live in object storage, not in Postgres:
 - `bronze/filings/<cik>/<accession>/<primary_document>`
 - `bronze/xbrl/<cik>/<yyyy-mm-dd>.json`
+- `cache/sec/...`: every SEC response, with its `fetched-at` metadata
+
+On AWS (phase 6, D-053) the same bucket also holds:
+- `releases/<sha>.tar.gz` and `releases/current`: the code the server runs (`git archive`)
+- `seed/filinglens.dump`: a `pg_dump -Fc` the server restores once into an empty database
+- `backups/filinglens-<yyyy-mm-dd>.dump`: nightly `pg_dump -Fc`, deleted after 14 days
 
 ## Keys and idempotency
 

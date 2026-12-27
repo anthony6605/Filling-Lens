@@ -39,10 +39,11 @@ class Settings(BaseSettings):
     # Postgres
     database_url: str = "postgresql://filinglens:filinglens@localhost:5434/filinglens"
 
-    # Object storage
+    # Object storage. Locally RustFS with its keys; on AWS the endpoint and keys are empty and
+    # boto3 uses the server's IAM role (D-053).
     s3_endpoint_url: str | None = "http://localhost:9020"
-    s3_access_key: SecretStr = SecretStr("rustfsadmin")
-    s3_secret_key: SecretStr = SecretStr("rustfsadmin")
+    s3_access_key: SecretStr | None = SecretStr("rustfsadmin")
+    s3_secret_key: SecretStr | None = SecretStr("rustfsadmin")
     s3_bucket: str = "filinglens"
     s3_region: str = "us-east-1"
 
@@ -54,7 +55,9 @@ class Settings(BaseSettings):
     alert_email_from: str = ""
     alert_email_to: str = ""
 
-    @field_validator("anthropic_api_key", mode="before")
+    @field_validator(
+        "anthropic_api_key", "s3_endpoint_url", "s3_access_key", "s3_secret_key", mode="before"
+    )
     @classmethod
     def _empty_key_is_none(cls, v: Any) -> Any:
         return None if v in ("", None) else v
