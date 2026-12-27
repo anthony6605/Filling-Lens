@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 
 from airflow.sdk import Asset, dag, task
 
+from lineage_datasets import io
+
 FILINGLENS_PYTHON = os.environ.get("FILINGLENS_PYTHON", "/opt/filinglens/venv/bin/python")
 facts_loaded = Asset(name="facts_loaded")
 
@@ -27,7 +29,11 @@ facts_loaded = Asset(name="facts_loaded")
     tags=["filinglens", "xbrl"],
 )
 def xbrl_refresh():
-    @task.external_python(python=FILINGLENS_PYTHON, expect_airflow=False, outlets=[facts_loaded])
+    @task.external_python(
+        python=FILINGLENS_PYTHON,
+        expect_airflow=False,
+        **io("xbrl_refresh.load_facts", facts_loaded),
+    )
     def load_facts(run_key: str) -> dict:
         from filinglens.db.connection import connect
         from filinglens.edgar.client import EdgarClient

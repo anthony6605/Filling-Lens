@@ -15,6 +15,8 @@ from datetime import datetime, timedelta
 
 from airflow.sdk import dag, task
 
+from lineage_datasets import io
+
 FILINGLENS_PYTHON = os.environ.get("FILINGLENS_PYTHON", "/opt/filinglens/venv/bin/python")
 
 
@@ -28,7 +30,10 @@ FILINGLENS_PYTHON = os.environ.get("FILINGLENS_PYTHON", "/opt/filinglens/venv/bi
 )
 def alerts():
     @task.external_python(
-        python=FILINGLENS_PYTHON, expect_airflow=False, execution_timeout=timedelta(minutes=10)
+        python=FILINGLENS_PYTHON,
+        expect_airflow=False,
+        execution_timeout=timedelta(minutes=10),
+        **io("alerts.send"),
     )
     def send(run_key: str) -> dict:
         from filinglens.alerts.run import run_alerts

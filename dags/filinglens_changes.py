@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 
 from airflow.sdk import Asset, dag, task
 
+from lineage_datasets import io
+
 FILINGLENS_PYTHON = os.environ.get("FILINGLENS_PYTHON", "/opt/filinglens/venv/bin/python")
 filings_published = Asset(name="filings_published")
 changes_published = Asset(name="changes_published")
@@ -29,7 +31,10 @@ changes_published = Asset(name="changes_published")
 )
 def filing_changes():
     @task.external_python(
-        python=FILINGLENS_PYTHON, expect_airflow=False, execution_timeout=timedelta(hours=1)
+        python=FILINGLENS_PYTHON,
+        expect_airflow=False,
+        execution_timeout=timedelta(hours=1),
+        **io("filing_changes.detect"),
     )
     def detect(run_key: str) -> dict:
         from filinglens.changes.detector import detect_changes
@@ -45,8 +50,8 @@ def filing_changes():
     @task.external_python(
         python=FILINGLENS_PYTHON,
         expect_airflow=False,
-        outlets=[changes_published],
         execution_timeout=timedelta(hours=1),
+        **io("filing_changes.explain", changes_published),
     )
     def explain(run_key: str) -> dict:
         from filinglens.changes.detector import changes_config

@@ -19,6 +19,8 @@ from datetime import datetime, timedelta
 
 from airflow.sdk import Asset, dag, task
 
+from lineage_datasets import io
+
 FILINGLENS_PYTHON = os.environ.get("FILINGLENS_PYTHON", "/opt/filinglens/venv/bin/python")
 NOTHING_TO_DO = 99
 
@@ -42,7 +44,7 @@ def edgar_poll():
         python=FILINGLENS_PYTHON,
         expect_airflow=False,
         skip_on_exit_code=NOTHING_TO_DO,
-        outlets=[filings_listed],
+        **io("edgar_poll.list_new_filings", filings_listed),
     )
     def list_new_filings(run_key: str) -> dict:
         import sys
@@ -68,7 +70,7 @@ def filings_download():
         python=FILINGLENS_PYTHON,
         expect_airflow=False,
         skip_on_exit_code=NOTHING_TO_DO,
-        outlets=[filings_downloaded],
+        **io("filings_download.download", filings_downloaded),
     )
     def download(run_key: str) -> dict:
         import sys
@@ -97,6 +99,7 @@ def filings_process():
         expect_airflow=False,
         skip_on_exit_code=NOTHING_TO_DO,
         execution_timeout=timedelta(hours=2),
+        **io("filings_process.stage"),
     )
     def stage(run_key: str) -> dict:
         """Write: parse, chunk and embed downloaded 10-Ks into the audit schema."""
@@ -118,7 +121,10 @@ def filings_process():
         return {"staged": result.rows_out, "unreadable": result.rows_rejected}
 
     @task.external_python(
-        python=FILINGLENS_PYTHON, expect_airflow=False, execution_timeout=timedelta(hours=1)
+        python=FILINGLENS_PYTHON,
+        expect_airflow=False,
+        execution_timeout=timedelta(hours=1),
+        **io("filings_process.extract_risks"),
     )
     def extract_risks(run_key: str) -> dict:
         """Write: risk factors from Item 1A (Claude, structured output) into the audit schema."""
@@ -138,7 +144,7 @@ def filings_process():
         python=FILINGLENS_PYTHON,
         expect_airflow=False,
         skip_on_exit_code=NOTHING_TO_DO,
-        outlets=[filings_published],
+        **io("filings_process.audit_publish", filings_published),
     )
     def audit_publish(run_key: str) -> dict:
         """Audit + Publish: check staged filings; copy the ones that pass into silver."""

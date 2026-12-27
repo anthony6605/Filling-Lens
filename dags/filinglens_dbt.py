@@ -16,6 +16,8 @@ from datetime import datetime, timedelta
 
 from airflow.sdk import Asset, dag, task
 
+from lineage_datasets import io
+
 FILINGLENS_PYTHON = os.environ.get("FILINGLENS_PYTHON", "/opt/filinglens/venv/bin/python")
 changes_published = Asset(name="changes_published")
 facts_loaded = Asset(name="facts_loaded")
@@ -34,8 +36,8 @@ def dbt_wap():
     @task.external_python(
         python=FILINGLENS_PYTHON,
         expect_airflow=False,
-        outlets=[gold_published],
         execution_timeout=timedelta(minutes=30),
+        **io("dbt_wap.build_audit_publish", gold_published),
     )
     def build_audit_publish(run_key: str) -> dict:
         import tempfile
