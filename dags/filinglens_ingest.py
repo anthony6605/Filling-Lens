@@ -54,10 +54,7 @@ def edgar_poll():
         with connect(autocommit=True) as conn:
             result = ingest.list_filings(conn, EdgarClient())
             ingest.record_run(conn, "edgar_poll", "list_new_filings", run_key, result)
-            pending = conn.execute(
-                "SELECT count(*) AS n FROM bronze.filing_manifest m"
-                " WHERE m.status = 'listed' AND m.form = '10-K'"
-            ).fetchone()["n"]
+            pending = ingest.pending_downloads(conn)
         if result.rows_out == 0 and pending == 0:
             sys.exit(99)
         return {"new": result.rows_out}

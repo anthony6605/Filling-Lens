@@ -6,6 +6,9 @@ For every call it:
 3. checks the monthly budget against the worst-case cost of the call (refuses if over),
 4. calls the API, then logs tokens, cost, latency and status to ops.llm_calls.
 
+Backfills can send many requests as one Message Batch at half price (filinglens.llm.batch):
+the batch results go into the same cache, so the later ordinary calls are cache hits.
+
 The API key is read from settings as a SecretStr and passed straight to the SDK; it is never
 logged. Unit tests inject a fake SDK client: tests never call the API.
 """
@@ -49,6 +52,25 @@ class LlmResult:
     latency_ms: int
     cache_hit: bool
     call_id: int
+
+
+@dataclass(frozen=True)
+class PreparedRequest:
+    """A Messages API request built from config/llm.yaml, and its cache key."""
+
+    task: str
+    model: str
+    prompt_version: str
+    max_tokens: int
+    system: str
+    messages: list[dict[str, Any]]
+    params: dict[str, Any]
+    req_hash: str
+    accession_no: str | None = None
+
+    @property
+    def prompt_tokens_estimate(self) -> int:
+        return estimate_prompt_tokens(self.system, self.messages)
 
 
 def load_prompt(version: str) -> str:
@@ -108,13 +130,14 @@ class LlmClient:
         req_hash: str,
         accession_no: str | None,
         error: str | None = None,
+        batch_id: str | None = None,
     ) -> int:
         row = conn.execute(
             """
             INSERT INTO ops.llm_calls (task, model, prompt_version, input_tokens, output_tokens,
                 cache_creation_input_tokens, cache_read_input_tokens, cost_usd, latency_ms,
-                status, cache_hit, accession_no, request_hash, error)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                status, cache_hit, accession_no, request_hash, error, batch_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING call_id
             """,
             (
@@ -132,22 +155,46 @@ class LlmClient:
                 accession_no,
                 req_hash,
                 error,
+                batch_id,
             ),
         ).fetchone()
         return row["call_id"] if isinstance(row, dict) else row[0]
 
-    # ------------------------------------------------------------------ main entry point
-    def complete(
+    def store_in_cache(
+        self, conn: psycopg.Connection, req: PreparedRequest, text: str, stop: str | None
+    ) -> None:
+        conn.execute(
+            "INSERT INTO ops.llm_cache (request_hash, task, prompt_version, model,"
+            " response_text, stop_reason) VALUES (%s, %s, %s, %s, %s, %s)"
+            " ON CONFLICT (request_hash) DO NOTHING",
+            (req.req_hash, req.task, req.prompt_version, req.model, text, stop),
+        )
+
+    @staticmethod
+    def usage_of(resp: Any) -> Usage:
+        u = resp.usage
+        return Usage(
+            input_tokens=u.input_tokens or 0,
+            output_tokens=u.output_tokens or 0,
+            cache_creation_input_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0,
+            cache_read_input_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
+        )
+
+    @staticmethod
+    def text_of(resp: Any) -> str:
+        return "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
+
+    # ------------------------------------------------------------------ requests
+    def prepare(
         self,
         task: str,
         *,
         messages: list[dict[str, Any]],
         system: str | None = None,
-        accession_no: str | None = None,
-        use_cache: bool = True,
         output_schema: dict[str, Any] | None = None,
-    ) -> LlmResult:
-        """`output_schema` asks for structured output: the reply text is JSON matching it."""
+        accession_no: str | None = None,
+    ) -> PreparedRequest:
+        """Build the request exactly as `complete` sends it (same params, same cache key)."""
         tc = self.config.tasks[task]
         system = system if system is not None else load_prompt(tc.prompt_version)
         params: dict[str, Any] = {
@@ -166,6 +213,29 @@ class LlmClient:
         if tc.thinking == "disabled":
             params["thinking"] = {"type": "disabled"}
         req_hash = request_hash({"task": task, "prompt_version": tc.prompt_version, **params})
+        return PreparedRequest(
+            task, tc.model, tc.prompt_version, tc.max_tokens, system, messages, params, req_hash,
+            accession_no,
+        )  # fmt: skip
+
+    # ------------------------------------------------------------------ main entry point
+    def complete(
+        self,
+        task: str,
+        *,
+        messages: list[dict[str, Any]],
+        system: str | None = None,
+        accession_no: str | None = None,
+        use_cache: bool = True,
+        output_schema: dict[str, Any] | None = None,
+    ) -> LlmResult:
+        """`output_schema` asks for structured output: the reply text is JSON matching it."""
+        req = self.prepare(
+            task, messages=messages, system=system, output_schema=output_schema,
+            accession_no=accession_no,
+        )  # fmt: skip
+        tc = self.config.tasks[task]
+        system, params, req_hash = req.system, req.params, req.req_hash
         zero = Usage()
 
         with connect(self.database_url, autocommit=True) as conn:
@@ -249,15 +319,9 @@ class LlmClient:
                 raise
             latency = int((time.monotonic() - t0) * 1000)
 
-            u = resp.usage
-            usage = Usage(
-                input_tokens=u.input_tokens or 0,
-                output_tokens=u.output_tokens or 0,
-                cache_creation_input_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0,
-                cache_read_input_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
-            )
+            usage = self.usage_of(resp)
             cost = request_cost(self.config, tc.model, usage)
-            text = "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
+            text = self.text_of(resp)
             stop = resp.stop_reason
             status = {"refusal": "refused", "max_tokens": "truncated"}.get(stop, "ok")
             call_id = self._log(
@@ -274,12 +338,7 @@ class LlmClient:
                 accession_no=accession_no,
             )
             if status == "ok" and use_cache:
-                conn.execute(
-                    "INSERT INTO ops.llm_cache (request_hash, task, prompt_version, model,"
-                    " response_text, stop_reason) VALUES (%s, %s, %s, %s, %s, %s)"
-                    " ON CONFLICT (request_hash) DO NOTHING",
-                    (req_hash, task, tc.prompt_version, tc.model, text, stop),
-                )
+                self.store_in_cache(conn, req, text, stop)
             log.info(
                 "llm %s %s: %d in / %d out tokens, $%.5f, %d ms, %s",
                 task,

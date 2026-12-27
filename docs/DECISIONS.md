@@ -281,3 +281,251 @@ word-level similarity, which also catches moved paragraphs (>= 0.90 unchanged, 0
 rewritten). Pairs are consecutive published 10-Ks per ticker (a predecessor CIK's filings count
 for its successor). Re-publishing either filing deletes the comparison (foreign keys cascade),
 and bumping `detector_version` in config/changes.yaml recomputes all of them.
+
+## D-036: The dashboard reads everything through the API (phase 4)
+The Streamlit app calls the FastAPI service (`API_URL`, `http://api:8020` in compose) for
+every number and text it shows; it has no database connection. One code path serves the API,
+the dashboard and any other client, and the dashboard can only show what the API would. Its
+helpers (API client, citation links, formatting) live in `filinglens.product.ui` rather than
+`app/`, because `streamlit run app/dashboard.py` puts `app/` (not the repo root) on
+`sys.path`. The dashboard is tested headless with `streamlit.testing` against API responses
+recorded from the dev database (`tests/fixtures/api`).
+
+## D-037: Company snapshot: published data in gold, live fields from the API (phase 4)
+The plan puts latest numbers, last filing dates and open alerts in `mart_company_snapshot`.
+dbt only runs after a 10-K is published or XBRL is refreshed, so 8-K/10-Q filing dates and
+alerts in a gold table would go stale between runs. The mart holds what only the pipeline
+changes (latest annual numbers, latest risk profile, latest compared 10-K); `GET /companies`
+adds the newest filing date per form from `bronze.filing_manifest` and the alerts sent for
+filings in the last 30 days from `ops.alerts`, at request time. Alerts have no open/closed
+state (there are no user accounts), so "open alerts" became "alerts in the last 30 days".
+
+## D-038: Alert rules (phase 4)
+- No LLM: 8-K alerts list the filing's item codes (we keep 8-K metadata only); 10-K alerts
+  reuse the published what-changed report, which already passed the guard.
+- Only filings filed in the last `max_age_days` (3) can alert, so the first run, or a backfill
+  of 50 companies, doesn't email one alert per old filing.
+- A new 10-K's alert waits up to `report_wait_hours` (24) after it is listed for its
+  what-changed report, then goes out without it. Forms we don't download (10-Q until
+  phase 5) don't wait.
+- One alert per accession number (UNIQUE in `ops.alerts`). The row is written before the
+  email is sent; a failed send is retried on later runs up to `max_attempts` (3). If the
+  process dies between sending and marking the row sent, the next run sends it again: at
+  least once, never silently dropped.
+- 8-K/A amendments with a watched item alert too (labelled "amendment"); a predecessor CIK's
+  filing alerts under its successor's ticker.
+- `filinglens alerts test` sends the newest real 8-K with a watched item, marked `[TEST]`, and
+  does not record it, so it never blocks the real alert.
+
+## D-039: API details beyond the plan (phase 4)
+- Two extra read endpoints: `GET /changes` (filings with a comparison, newest first: the
+  dashboard's list) and `GET /alerts`.
+- `GET /companies/{ticker}/financials?period=annual|quarterly`.
+- Margins and growth are returned in percent (`*_pct`) and margin changes in percentage
+  points (`*_change_pp`); gold stores ratios. Each value carries its XBRL concept and the
+  filing it came from.
+- `GET /companies/{ticker}/risks` also returns each risk factor's change status versus the
+  previous 10-K, links to its evidence chunks, and the risks removed since the prior 10-K.
+- `POST /feedback` returns 201, and 404 for an unknown `answer_id`.
+
+## D-040: 10-Qs (phase 5)
+- The last `quarterly_reports` (3) 10-Qs of each company are downloaded, split, chunked,
+  embedded and published through the same Write-Audit-Publish as 10-Ks.
+- 10-Q items are keyed by part: `I-1` (financial statements), `I-2` (MD&A), `I-3`, `I-4`,
+  `II-1`, `II-1A` (risk factors), etc. Labels read "Part II, Item 1A". A 10-K's "Item 7" and a
+  10-Q's "Item 2" are different items in different parts, so they don't share a key.
+- Only `I-2` (MD&A) is required for a 10-Q to publish. Many 10-Qs have no Part II Item 1A, or
+  say "no material changes" and refer back to the 10-K (Johnson & Johnson, Exxon Mobil), so
+  that item is optional.
+- 10-Qs are not sent to risk extraction (`extract_risk_forms: [10-K]`): a quarterly Item 1A is
+  a list of updates to the 10-K's, not a full list, so counting or diffing it against the
+  10-K would be wrong. That keeps 10-Qs free to load.
+- The fiscal quarter comes from `ref.fiscal_calendar` when the XBRL facts have it, and otherwise
+  from the report date and the company's fiscal year end (`fiscal_quarter_for`).
+- Search filters on accession number (`pick_filings` chooses the filings first, from the
+  question's forms, years and quarters), so a question about "the latest 10-Q" can't pull a
+  chunk from a 10-K of the same year. A 10-K item in a 10-Q question is mapped to its 10-Q
+  item (Item 7 → I-2, Item 1A → II-1A, ...).
+
+## D-041: Section parser: titles shorter than 3 characters are not headings (phase 5)
+Found while adding 10-Qs: a page header such as "Item 1A" with no title after it was taken
+for a heading and started a new section in the wrong place. A heading now needs a title of 3+
+characters. This also fixed Microsoft's 10-Ks, whose Item 9A was not found before. The
+real-filing tests (7 10-Ks, 6 10-Qs) pin the expected items.
+
+## D-042: Batch API backfill fills the LLM cache (phase 5)
+- `filinglens batch extract|explain` builds the same requests the normal step would send
+  (`PreparedRequest`, same prompt version and hash), drops those already in `ops.llm_cache`,
+  sends the rest as one Message Batch, and stores each successful reply in the cache. The
+  normal step then runs and reads every reply from the cache, so extraction, the guard and
+  Write-Audit-Publish are unchanged and there is one code path to test.
+- Only the first request of each filing can be batched: a long Item 1A split into parts, or a
+  retry after the guard blocks a report, depends on the previous reply, so those go live in
+  the normal step. In practice almost every request is a first request.
+- Every batch and its requests are recorded (`ops.llm_batches`, `ops.llm_batch_requests`), so
+  `filinglens batch collect <id>` can store the results after a crash or restart. Batched
+  calls are logged in `ops.llm_calls` at the batch price (half) with their `batch_id`.
+- Truncated (`max_tokens`) and errored replies are not cached; the normal step sends them live.
+- The worst case (every reply at `max_tokens`) is checked against the monthly budget before
+  submitting, and anything over $2 needs `--yes` (the owner's rule).
+
+## D-043: Quarterly numbers and risk counts in the numbers route (phase 5)
+- Questions naming a quarter (Q1-Q3) get quarterly facts from `gold.fct_financials` with
+  `fiscal_period = Qn`; growth is "vs the same quarter a year earlier". Q4 is not a 10-Q and
+  is not offered.
+- `risk_count`, `new_risk_count` and `removed_risk_count` are metrics read from
+  `gold.fct_risk_profile`, cited as facts like any SQL number, so the LLM never counts.
+
+## D-044: "What changed" questions use the published report (phase 5)
+When the router sets `what_changed`, Ask adds the latest published comparison of each company
+(counts, new/removed risk titles, number moves, the report) as cited `change` sources, and the
+guard accepts them. The detection stays in code (design rule 3).
+
+## D-045: CI eval gate on a fixture corpus (phase 5)
+- CI can't download filings or call Claude, so the retrieval evals run on a saved slice of the
+  dev database (`tests/fixtures/evals/corpus.json.gz`, 3.8 MB): the sections, chunks and
+  financials the eval questions need, embeddings stored as float16. Loading it into a fresh
+  database reproduces the local scores exactly.
+- The job fails if any of scope accuracy, item recall@6, fact recall@6 or number accuracy drops
+  more than 5 points below `evals/baseline.json`.
+- After changing questions or the corpus: `python -m evals.corpus dump`, then
+  `python -m evals.run_evals retrieval --save-baseline`, and commit both.
+
+## D-046: Nightly evals (phase 5)
+`evals_nightly` (06:30 UTC, paused when created) runs the free evals and the gate, then the full
+end-to-end run only if its estimate fits `EVALS_NIGHTLY_MAX_USD` (default $2) and the monthly
+budget. It writes `evals/reports/<date>.md` and fails if the gate fails.
+
+## D-047: One company list per environment (phase 5)
+`FILINGLENS_ENV=dev` (default) reads `config/companies.dev.yaml` (10 companies); `full` reads
+`config/companies.yaml` (50). The full list is the 50 largest S&P 500 companies by market cap
+at the 2026-12-24 close (historyofmarket.com); each CIK is resolved from `company_tickers.json`,
+and all 50 file 10-Ks, so none was skipped.
+
+## D-048: Risk summaries: the prompt asks for 40 words, the check allows 50 (phase 5)
+In the 50-company backfill, two 10-Ks (RTX FY2023, Arista FY2025) were blocked because one
+summary had 41 words, even after the retry. The limit is there to keep summaries short, not
+to block a filing over a word, so the validator (and the audit) now allows up to 50 words
+while the prompt still asks for at most 40.
+
+## D-049: Revenue must be at least gross profit and operating income (phase 5)
+Some old XBRL facts carry a wrong value under the preferred concept: P&G's `Revenues` for
+FY2013-14 ($29.2B vs $80.1B of net sales) and GE's quarterly `Revenues` in 2015 (~$2.7B vs
+~$25B). `int_financial_metrics` still picks revenue by concept priority, but a candidate smaller
+than the period's gross profit (reported, or net sales minus cost of sales) or operating income
+ranks after those that pass. If none pass, `assert_financials_sane` still fails and nothing
+publishes. Found by that test, which blocked the first gold build after the backfill.
+
+## D-050: Filings whose items are labelled only in a cross-reference index (phase 5)
+GE and Intel don't put "Item 1A" / "Item 7" headings in the body; a "Form 10-K cross-reference
+index" at the end maps items to pages or to their own headings. When a required item is still
+shorter than `min_section_chars` after the usual fallback:
+1. if the index gives page ranges and the text keeps page footers ("22 2025 FORM 10-K"), the
+   section is cut by page (GE 10-Ks and 10-Qs);
+2. otherwise the running-title fallback searches the whole text instead of only after the
+   item's (index) heading, skipping table-of-contents entries, and a section ends where another
+   required section starts (Intel's MD&A is followed by its risk factors).
+Both count as `method = 'fallback'`. Wells Fargo and IBM, which incorporate MD&A (and for Wells
+Fargo, risk factors) from the annual report filed as Exhibit 13, are handled by D-052.
+
+## D-051: Exhibit 13 (annual report incorporated by reference) is not supported yet (phase 5; superseded by D-052)
+Wells Fargo's 10-K incorporates its risk factors and MD&A ("Financial Review") from the annual
+report filed as Exhibit 13, and IBM's incorporates its MD&A ("pages 6 through 38 of IBM's 2025
+Annual Report"). We download only the primary document, so both fail the audit (Item 7, and for
+Wells Fargo Item 1A, under `min_section_chars`) and stay unpublished; Wells Fargo's 10-Qs
+likewise. Their XBRL numbers are loaded, so number questions about them work. Supporting them
+means downloading the exhibit from the filing index and resolving each "incorporated by
+reference" sentence (a quoted heading, or a page range) to the exhibit's text; it is left as
+follow-up work rather than a per-company patch. 48 of the 50 companies have their 10-Ks loaded.
+
+## D-052: Items incorporated by reference are filled from the text they name (phase 5)
+Supersedes D-051. Wells Fargo's and IBM's 10-Ks keep MD&A (and Wells Fargo its risk factors) in
+the annual report filed as Exhibit 13, and Wells Fargo's 10-Q Item 2 only lists its Financial
+Review's subsection titles.
+- **Download**: after a filing's primary document, its index page
+  (`<accession>-index.htm`, one request, cached for good) is read once
+  (`exhibits_checked_at`); its EX-13 documents (any `EX-13.n`) are saved next to the primary
+  document and listed in `bronze.filing_manifest.exhibit_docs`. A failed filing that gains an
+  exhibit is queued for staging again. `filinglens ingest exhibits` does this for filings
+  downloaded earlier; the first run read 300 indexes (108 s) and found 6 filings with an EX-13
+  (Wells Fargo's and IBM's three 10-Ks each).
+- **Parse** (`filinglens.parse.references`): a searchable or required item shorter than
+  `min_section_chars` is a pointer if it is a list of titles, or a short text (at most 600
+  characters) that incorporates or refers to captions in quotes or pages. A pointer that names an
+  "Annual Report to Shareholders/Stockholders" or Exhibit 13 is resolved in the exhibit; one
+  within the filing only for the items the splitter would otherwise guess by running title (1A
+  and 7; I-2 and II-1A), so "Item 3: see Note 12" in other companies' filings stays as filed.
+  Captions ("Financial Review – Risk Factors") are whole-line headings, parent first; of the
+  lines that match, the one followed by the most text wins, so table-of-contents entries lose.
+  A span ends at the next heading that is another item's title (the Financial Review ends where
+  "Risk Factors" begins), a caption another item cites on its own, or, for a subsection, the
+  entry after it in the table of contents. Pages come from page-number lines that count up one
+  at a time (kept by `html_to_text(keep_page_numbers=True)`); whether a number heads or ends its
+  page is decided by captions given with a page (IBM's "Market Risk", page 37: numbers head
+  IBM's pages), else it ends the page. When several items resolve in one document, a larger span
+  loses the smaller ones' text, so nothing is indexed twice.
+- These sections have `method = 'reference'` and `source_doc` = the exhibit's file name, no
+  anchor; search hits, Ask evidence and what-changed reports link to that file.
+- Checked against all 300 downloaded filings: with no exhibit, only Wells Fargo's three 10-Qs
+  parse differently (Item 2 from 290 characters to 173-191k); every other filing's sections are
+  byte-for-byte the same (also a unit test over the 17 fixture filings).
+- Not changed: Wells Fargo's 10-Q Part II Item 1A comes from the existing running-title
+  fallback, which runs from its one-paragraph "Risk Factors" to the end of the document.
+  Ending that fallback at "Controls and Procedures" would fix it but shortens Intel's and
+  Morgan Stanley's; the item is searchable, not required, and not extracted.
+
+
+## D-053: AWS is one Graviton EC2 server running the same Compose stack (phase 6)
+The build plan asks for "Terraform for AWS (S3, EC2 or ECS, IAM, SSM, budget alarm), like
+RiskCoin". `infra/` follows RiskCoin's shape (one EC2 server, an S3 bucket, an IAM role, no
+inbound ports, a budget with three alerts) with these choices:
+- **EC2, not ECS.** The stack is six services and two one-shot init jobs on one Compose
+  network, with Airflow's LocalExecutor and a Postgres that holds every layer. ECS would need RDS (or EFS for
+  Postgres), a load balancer and a task definition per service: several times the cost and a
+  second way to run the stack. One server runs `docker compose` with
+  `docker-compose.aws.yml` on top, so the cloud runs the same files as the laptop.
+- **Graviton (`t4g.large`, arm64, 2 vCPU, 8 GB).** The images are built for arm64 on the Mac, so
+  the server builds the same images; the stack idles at about 1.8 GB (API 614 MB with the
+  embedding model, scheduler 543 MB), and 4 GB of swap covers image builds and embedding peaks.
+  `t4g.large` costs about $49/month (on-demand, us-east-1), x86 `t3.large` about $61.
+  CPU credits are `standard`: a long embedding run slows down instead of billing extra.
+- **S3 replaces RustFS** on the server: `S3_ENDPOINT_URL` and the S3 keys are empty, so boto3
+  uses the instance role (IMDSv2, hop limit 2 so containers reach it). The settings now accept
+  empty values (`s3_client` passes keys only when both are set). RustFS stays in the base file
+  behind a `local-store` profile.
+- **No inbound ports.** The security group has no ingress; egress is TCP 443, 80 (Ubuntu
+  mirrors) and 587 (SMTP alerts). The owner reaches the dashboard, API and Airflow by Session
+  Manager port forwarding (`make cloud-tunnel p=8502`), and every host port is bound to
+  127.0.0.1. The server keeps a public IPv4 address for outbound traffic ($3.65/month) instead
+  of a NAT gateway (about $33/month).
+- **Secrets in SSM Parameter Store, not in Terraform.** `filinglens cloud secrets` copies the
+  Claude key, the SEC User-Agent and the SMTP settings from `.env` to SecureString parameters
+  under `/filinglens/`; the server reads them at each deploy into its own `.env` (mode 600).
+  Terraform never sees them, so they are not in its state. Postgres and Airflow passwords and
+  the Fernet key are generated on the server and never leave it.
+- **Releases through S3.** The repo is private, so the server cannot clone it (RiskCoin's server
+  clones a public repo). `make cloud-deploy` uploads `git archive HEAD` (committed files only:
+  no `.env`, no data) to `releases/<sha>.tar.gz`, points `releases/current` at it, and runs the
+  server's deploy script through SSM Run Command. The server keeps the live release and the
+  two newest.
+- **Seed instead of a second backfill.** `make cloud-seed` copies the local `bronze/` and
+  `cache/` objects with their metadata (1.43 GB; the SEC cache's `fetched-at` decides freshness)
+  and a `pg_dump -Fc` (141 MB) of the local database. The first deploy restores the dump when
+  `silver.companies` doesn't exist, so the server starts with all 50 companies and no Claude
+  call or SEC download is repeated. A restore that fails halfway is not retried: the database
+  is then not empty (README, "Phase 6").
+- **Backups**: `pg_dump -Fc` to `backups/` at 05:15 UTC by cron; a lifecycle rule deletes them
+  after 14 days. The bucket is versioned; old versions expire after 7 days.
+- **The server is not replaced by Terraform** on a new Ubuntu image or an edited `user_data`
+  (`ignore_changes`): the database lives on its disk.
+- **Docker from Docker's apt repository**, not Ubuntu's `docker.io`: `docker-compose.aws.yml`
+  uses the `!override` merge tag, which older Compose releases don't know.
+- **Checks without an account**: `make infra-check` and CI run `terraform fmt`/`validate`,
+  tflint with the AWS ruleset, shellcheck on the server scripts and the rendered `user_data`,
+  and `docker compose config` on the merged files. checkov 3.4.17 was run once: 35 passed, 6
+  skipped with reasons in `main.tf` (KMS, replication, access logs, event notifications,
+  detailed monitoring, public IP), none failed.
+- **Not done: OpenLineage.** It is optional in the plan. The tasks run in an external Python
+  environment (`@task.external_python`), so Airflow's OpenLineage provider would see job-level
+  runs only, without the datasets; dataset lineage would need explicit inlets and outlets on
+  each task. Left for later.

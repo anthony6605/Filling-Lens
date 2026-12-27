@@ -110,6 +110,17 @@ RUN_RESULTS = {
 }
 
 
+def test_10q_needs_mdna_but_no_risk_extraction():
+    f = StagedFiling("acc-q", form="10-Q")
+    f.section_chars = {"I-1": 40_000, "I-2": 30_000, "II-1A": 3_000, "II-6": 500}
+    f.chunks_per_item = {"I-1": 20, "I-2": 15, "II-1A": 2}
+    f.extraction = None  # 10-Qs are not sent to the LLM
+    assert audit_filing(f, CFG) == []
+    del f.section_chars["I-2"]
+    f.chunks_per_item.pop("II-1A")
+    assert audit_filing(f, CFG) == ["item I-2 missing", "item II-1A has no chunks"]
+
+
 def test_publishable_lists_built_tables_views_and_seeds():
     assert publishable(MANIFEST, RUN_RESULTS) == [
         ("company", "ref"),

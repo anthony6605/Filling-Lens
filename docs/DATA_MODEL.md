@@ -9,11 +9,17 @@ One PostgreSQL 16 database with pgvector. Schemas:
 | `audit` | pipeline / dbt | Write-Audit-Publish staging: `filing_sections`, `chunks`, `risk_extractions`, `risk_factors`, `change_reports` (pipeline), and every dbt model while it is built and tested |
 | `gold` | dbt | `fct_financials`, `fct_financials_annual`, `metricflow_time_spine` (phase 2); `fct_risk_profile`, `mart_filing_changes` (phase 3); `mart_company_snapshot` (phase 4) |
 | `ref` | dbt / pipeline | `company_snapshot` + `company` view (SCD2, dbt), `concept_map` (dbt seed), `fiscal_calendar` (pipeline) |
-| `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `pipeline_runs`, `rate_limits`, `schema_migrations` |
+| `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `alerts` (phase 4), `llm_batches`, `llm_batch_requests` (phase 5), `pipeline_runs`, `rate_limits`, `schema_migrations` |
 
 Raw files live in object storage, not in Postgres:
 - `bronze/filings/<cik>/<accession>/<primary_document>`
 - `bronze/xbrl/<cik>/<yyyy-mm-dd>.json`
+- `cache/sec/...`: every SEC response, with its `fetched-at` metadata
+
+On AWS (phase 6, D-053) the same bucket also holds:
+- `releases/<sha>.tar.gz` and `releases/current`: the code the server runs (`git archive`)
+- `seed/filinglens.dump`: a `pg_dump -Fc` the server restores once into an empty database
+- `backups/filinglens-<yyyy-mm-dd>.dump`: nightly `pg_dump -Fc`, deleted after 14 days
 
 ## Keys and idempotency
 
@@ -30,6 +36,11 @@ Raw files live in object storage, not in Postgres:
 | `gold.fct_financials` | (`cik`, `fiscal_year`, `fiscal_period`) | tested unique by dbt |
 | `gold.fct_risk_profile` | (`ticker`, `fiscal_year`) | one row per published 10-K |
 | `gold.mart_filing_changes` | `accession_no` | one row per compared 10-K |
+| `gold.mart_company_snapshot` | `ticker` | one row per company (current CIK), tested unique |
+| `ops.alerts` | `accession_no` | UNIQUE: never two alerts for one filing |
+| `ops.feedback` | `feedback_id` | many per answer; `answer_id` must exist in `ops.answers` |
+| `ops.llm_batches` | `batch_id` (Anthropic's id) | one row per Message Batch |
+| `ops.llm_batch_requests` | (`batch_id`, `request_hash`) | the requests of a batch; children cascade |
 
 ## Fiscal periods (phase 2)
 
@@ -79,6 +90,39 @@ For each published 10-K and the company's previous one (`silver.filing_changes`)
 `gold.mart_filing_changes` joins them per filing; `gold.fct_risk_profile` counts risk factors
 per company and year by category, with new/removed/rewritten counts. The semantic layer adds
 `risk_count`, `new_risk_count` and `removed_risk_count` (`transform/models/marts/changes.yml`).
+
+## Product (phase 4)
+
+- `gold.mart_company_snapshot`: per company, the latest fiscal year with numbers (revenue,
+  net income, margins, revenue growth), the latest risk profile (count, new, removed) and the
+  latest 10-K with a what-changed comparison. `GET /companies` adds the newest filing date per
+  form and the alerts of the last 30 days live (D-037).
+- `ops.alerts`: one row per filing that triggered an alert: `kind` (`8-K` or `periodic`), the
+  matched 8-K `items`, the email `subject` and `body` as sent, `recipients`, `channel`
+  (`smtp` or `log`), `status` (`pending` → `sent`, or `failed` with `error` and `attempts`).
+- `ops.feedback`: thumbs up/down (`rating` +1/-1) and an optional comment per `/ask` answer.
+
+## 10-Qs and batches (phase 5)
+
+- 10-Q sections are keyed by part and item: `I-1` (financial statements), `I-2` (MD&A),
+  `I-3`, `I-4`, `II-1`, `II-1A` (risk factors), ... `II-6`. 10-K items keep their plain keys
+  (`1A`, `7`). Chunks of a 10-Q carry `fiscal_period` `Q1`-`Q3` (10-K chunks: `FY`), so a
+  search can pick one quarter. 10-Qs have no `risk_extractions` / `risk_factors` (D-040).
+- `section.method` is `heading`, or `fallback` for a section found by running title or by page
+  from a cross-reference index (D-050), or `reference` for an item filled from the caption or
+  pages it incorporates by reference (D-052). `section.source_doc` names the exhibit the text
+  came from (Wells Fargo's and IBM's annual reports, Exhibit 13); NULL means the primary
+  document. Citations link to `coalesce(source_doc, primary_doc)`.
+- `bronze.filing_manifest.exhibit_docs`: file names of the filing's EX-13 documents (empty:
+  none), stored next to the primary document under `bronze/filings/<cik>/<accession>/`;
+  `exhibits_checked_at`: when the filing index was read (NULL: not yet).
+- `ops.llm_batches`: one row per Message Batch: `task`, `n_requests`, `status`
+  (`in_progress` → `ended` → `collected`, or `canceled`), `succeeded`, `failed`, `cost_usd`
+  (at the batch price), submit/end/collect times.
+- `ops.llm_batch_requests`: each request's `request_hash` (its `custom_id`, and the key it is
+  cached under in `ops.llm_cache`), `task`, `prompt_version`, `model` and `accession_no`, so
+  `filinglens batch collect` can store results after a restart.
+- `ops.llm_calls.batch_id`: set on calls answered by a batch (D-042).
 
 ## Companies and CIKs
 

@@ -1,0 +1,64 @@
+# The 50 largest S&P 500 companies by market cap. Tickers only; CIKs are resolved from
+# https://www.sec.gov/files/company_tickers.json at run time.
+#
+# Source: https://historyofmarket.com/sp500/largest-companies/ (CC BY 4.0), close of
+# 2026-12-24, full market value (all share classes, all shares outstanding). Multi-class
+# companies count once (Alphabet, Berkshire). Checked on 2026-12-26 against SEC submissions:
+# all 50 file 10-Ks (no 20-F or 40-F filers), so none were skipped. Market caps change: rebuild
+# the list before reusing it.
+tickers:
+  - AAPL   #  1. Apple, $5.023T
+  - MSFT   #  2. Microsoft, $3.465T
+  - NVDA   #  3. NVIDIA, $3.404T
+  - GOOGL  #  4. Alphabet (GOOGL and GOOG, one company), $3.338T
+  - AMZN   #  5. Amazon, $2.965T
+  - AVGO   #  6. Broadcom, $1.906T
+  - META   #  7. Meta Platforms, $1.884T
+  - TSLA   #  8. Tesla, $1.555T
+  - BRK.B  #  9. Berkshire Hathaway (both classes), $1.268T
+  - LLY    # 10. Eli Lilly, $1.202T
+  - WMT    # 11. Walmart, $987.5B
+  - MU     # 12. Micron Technology, $859.5B
+  - V      # 13. Visa, $834.1B
+  - JPM    # 14. JPMorgan Chase, $827.2B
+  - AMD    # 15. Advanced Micro Devices, $796.3B
+  - XOM    # 16. Exxon Mobil, $653.3B
+  - JNJ    # 17. Johnson & Johnson, $620.5B
+  - MA     # 18. Mastercard, $597.2B
+  - CSCO   # 19. Cisco Systems, $525.3B
+  - ABBV   # 20. AbbVie, $517.2B
+  - PLTR   # 21. Palantir Technologies, $501.6B
+  - COST   # 22. Costco Wholesale, $466.8B
+  - PANW   # 23. Palo Alto Networks, $411.3B
+  - CVX    # 24. Chevron, $409.2B
+  - PG     # 25. Procter & Gamble, $409.1B
+  - KO     # 26. Coca-Cola, $404.7B
+  - ORCL   # 27. Oracle, $376.9B
+  - GE     # 28. GE Aerospace, $372.1B
+  - MRK    # 29. Merck & Co., $342.3B
+  - HD     # 30. Home Depot, $331.7B
+  - BAC    # 31. Bank of America, $327.4B
+  - UNH    # 32. UnitedHealth Group, $313.9B
+  - INTC   # 33. Intel, $303.3B
+  - ANET   # 34. Arista Networks, $296.3B
+  - PM     # 35. Philip Morris International, $287.4B
+  - RTX    # 36. RTX, $285.2B
+  - TMO    # 37. Thermo Fisher Scientific, $269.8B
+  - CAT    # 38. Caterpillar, $269.4B
+  - NFLX   # 39. Netflix, $269.3B
+  - IBM    # 40. IBM, $268.9B
+  - TXN    # 41. Texas Instruments, $268.4B
+  - CRWD   # 42. CrowdStrike, $267.6B
+  - MS     # 43. Morgan Stanley, $263.6B
+  - AMGN   # 44. Amgen, $257.7B
+  - WFC    # 45. Wells Fargo, $239.7B
+  - GS     # 46. Goldman Sachs, $236.3B
+  - AMAT   # 47. Applied Materials, $234.2B
+  - LIN    # 48. Linde (files 10-Ks), $233.3B
+  - DIS    # 49. Walt Disney, $232.8B
+  - DELL   # 50. Dell Technologies, $230.5B
+
+# Older filer CIKs whose filings belong to a ticker. ExxonMobil Holdings Corp (CIK 2115436)
+# became the XOM registrant in 2026; Exxon Mobil Corp's 10-Ks remain under CIK 34088.
+predecessor_ciks:
+  XOM: ["0000034088"]

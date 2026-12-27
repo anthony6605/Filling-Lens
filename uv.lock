@@ -557,12 +557,14 @@ dependencies = [
 
 [package.optional-dependencies]
 ui = [
+    { name = "altair" },
+    { name = "pandas" },
     { name = "streamlit" },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "moto", extra = ["s3"] },
+    { name = "moto", extra = ["s3", "ssm"] },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "python-dotenv" },
@@ -571,6 +573,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "altair", marker = "extra == 'ui'", specifier = ">=6.4.0,<7" },
     { name = "anthropic", specifier = ">=2.25.0,<3" },
     { name = "boto3", specifier = ">=1.45.7,<2" },
     { name = "dbt-core", specifier = ">=1.12.8,<1.13" },
@@ -578,6 +581,7 @@ requires-dist = [
     { name = "dbt-postgres", specifier = ">=1.11.0,<1.12" },
     { name = "fastapi", specifier = ">=0.168.4,<0.169" },
     { name = "httpx", specifier = ">=0.29.0,<0.30" },
+    { name = "pandas", marker = "extra == 'ui'", specifier = ">=3.1.2,<4" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.11,<4" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
     { name = "pydantic-settings", specifier = ">=2.16.4,<3" },
@@ -594,7 +598,7 @@ provides-extras = ["ui"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "moto", extras = ["s3"], specifier = ">=5.2.7,<6" },
+    { name = "moto", extras = ["s3", "ssm"], specifier = ">=5.2.7,<6" },
     { name = "pytest", specifier = ">=9.2.0,<10" },
     { name = "pytest-cov", specifier = ">=7.1.0,<8" },
     { name = "python-dotenv", specifier = ">=1.2.4,<2" },
@@ -1079,6 +1083,9 @@ wheels = [
 [package.optional-dependencies]
 s3 = [
     { name = "py-partiql-parser" },
+    { name = "pyyaml" },
+]
+ssm = [
     { name = "pyyaml" },
 ]
 

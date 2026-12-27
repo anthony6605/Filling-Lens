@@ -61,8 +61,9 @@ def test_schema_follows_structured_output_rules():
 
 def test_risk_factor_rules():
     RiskFactor.model_validate(risk())
-    with pytest.raises(ValidationError, match="41 words"):
-        RiskFactor.model_validate(risk(summary="word " * 41))
+    RiskFactor.model_validate(risk(summary="word " * 41))  # the prompt's 40, with slack
+    with pytest.raises(ValidationError, match="51 words"):
+        RiskFactor.model_validate(risk(summary="word " * 51))
     with pytest.raises(ValidationError):
         RiskFactor.model_validate(risk(category="weather"))
     with pytest.raises(ValidationError):
@@ -107,12 +108,12 @@ def test_extract_maps_local_ids_to_chunk_ids():
 
 
 def test_extract_retries_once_with_the_errors():
-    bad = reply(risk(summary="word " * 50))
+    bad = reply(risk(summary="word " * 60))
     llm = FakeLlm([(bad, "end_turn"), (reply(risk()), "end_turn")])
     out = extract_filing(llm, INFO, CHUNKS, max_chars=10_000)
     assert out.n_calls == 2 and out.errors == [] and len(out.risks) == 1
     retry = llm.calls[1]["messages"][-1]["content"]
-    assert "failed these checks" in retry and "50 words" in retry
+    assert "failed these checks" in retry and "60 words" in retry
 
 
 def test_extract_keeps_second_reply_problems_for_the_audit():
@@ -138,3 +139,29 @@ def test_extract_splits_a_reply_cut_off_by_max_tokens():
 def test_extract_fails_on_refusal():
     out = extract_filing(FakeLlm([("", "refusal")]), INFO, CHUNKS, max_chars=10_000)
     assert out.failed == "stop_reason refusal"
+
+
+def test_batch_requests_are_exactly_what_extraction_sends():
+    """A batched reply is only used if its cache key matches the step's own first request."""
+    from filinglens.config import REPO_ROOT, Settings
+    from filinglens.extract.risk_factors import first_requests
+    from filinglens.llm.client import LlmClient
+    from filinglens.llm.pricing import load_llm_config
+
+    real = LlmClient(Settings(_env_file=None), load_llm_config(REPO_ROOT / "config"), sdk=object())
+
+    class Recorder(FakeLlm):
+        prepare = real.prepare
+
+        def complete(self, task, *, messages, accession_no=None, output_schema=None):
+            self.sent.append(real.prepare(task, messages=messages, output_schema=output_schema,
+                                          accession_no=accession_no).req_hash)  # fmt: skip
+            return super().complete(task, messages=messages, accession_no=accession_no,
+                                    output_schema=output_schema)  # fmt: skip
+
+    max_chars = len(CHUNKS[0].text) * 2 + 10  # two parts of two chunks
+    llm = Recorder([(reply(risk()), "end_turn"), (reply(risk("Other risk")), "end_turn")])
+    llm.sent = []
+    extract_filing(llm, INFO, CHUNKS, max_chars=max_chars)
+    batched = [r.req_hash for r in first_requests(real, INFO, CHUNKS, max_chars=max_chars)]
+    assert len(batched) == 2 and batched == llm.sent

@@ -6,13 +6,13 @@ A 10-K is often 100+ pages, and finding what changed since last year takes hours
 ingests 10-K, 10-Q and 8-K filings for large US companies straight from SEC EDGAR. It answers
 questions with cited sources, writes "what changed" reports, and sends alerts.
 
-> **Status: phase 3 (what changed and the quality gate).** The last three 10-Ks of each of 10
-> companies are searchable, with their risk factors extracted by Claude, and every 10-K has a
-> "what changed" comparison with the year before: new, removed and reworded risk factors,
-> changed paragraphs and big moves in the numbers, explained in a cited report. Nothing reaches
-> users without passing Write-Audit-Publish. `POST /ask` routes each question to numbers (SQL),
-> text (filing excerpts) or both, and checks every number in the answer against its source.
-> See [Roadmap](#roadmap).
+> **Status: phase 5 (scale).** 50 of the largest S&P 500 companies: the last three 10-Ks and
+> three 10-Qs of each are searchable (all 50, including the two whose MD&A sits in an annual
+> report exhibit), with risk factors extracted by Claude, a "what
+> changed" comparison with the year before and a cited report, and XBRL numbers for all 50.
+> A Streamlit dashboard and a full API serve it, and email alerts go out for watchlist filings.
+> A 48-question eval set gates CI. Nothing reaches users without passing Write-Audit-Publish,
+> and every number comes from SQL. See [Roadmap](#roadmap).
 
 ## Core design rules
 
@@ -67,7 +67,17 @@ make xbrl         # XBRL company facts: about 11 SEC requests, no LLM cost
 make changes      # compare each 10-K with the previous one (free), reports for the latest
                   # 10-Ks (Sonnet, about $0.04 each)
 make wap          # dbt: build + test in audit, publish gold/ref only if every test passes
+make alerts-test  # print a [TEST] alert for the newest real watchlist 8-K (no LLM, no email
+                  # unless SMTP_* is set in .env)
+make backfill     # all 50 companies (FILINGLENS_ENV=full), LLM work sent as Message Batches at
+                  # half price: about $1.06 for the 40 companies beyond the dev list, 35 minutes
 ```
+
+`make ingest` / `make xbrl` / `make changes` cover the 10 dev companies
+(`config/companies.dev.yaml`); set `FILINGLENS_ENV=full` in `.env` to make every command,
+DAG and the API use the 50 in `config/companies.yaml`.
+
+Then open the dashboard at http://localhost:8502.
 
 Ask a question (needs `ANTHROPIC_API_KEY` in `.env`; about $0.011 per new answer, repeats are
 served from the LLM cache for free):
@@ -84,7 +94,8 @@ citations: `f:...` for numbers (with a link to the filing) and `c:...` for filin
 
 In Airflow, assets chain the DAGs: `edgar_poll` (hourly) → `filings_download` →
 `filings_process` (stage → extract_risks → audit_publish) → `filing_changes` (detect → explain)
-→ `dbt_wap`; `xbrl_refresh` (daily) reloads the facts and also triggers `dbt_wap`.
+→ `dbt_wap`; `xbrl_refresh` (daily) reloads the facts and also triggers `dbt_wap`; `alerts`
+(every 30 minutes) emails watchlist filings.
 
 | Service | URL |
 |---|---|
@@ -101,7 +112,7 @@ Ports are set in `.env`. `make help` lists all commands.
 Python 3.12 · uv · ruff · pytest · Airflow 3.4 · PostgreSQL 16 + pgvector · RustFS (S3 API) ·
 dbt-core 1.12 + dbt-postgres + MetricFlow · sentence-transformers `bge-small-en-v1.5` ·
 Claude API: `claude-haiku-5-5` for routing and extraction, `claude-sonnet-5-6` for answers ·
-FastAPI · Streamlit · GitHub Actions.
+FastAPI · Streamlit · GitHub Actions · Terraform 1.17 + AWS provider 6.75 (phase 6).
 
 ## Repository layout
 
@@ -109,13 +120,15 @@ FastAPI · Streamlit · GitHub Actions.
 config/        company lists, LLM models/prices, alert rules
 src/filinglens/
   edgar/ storage/ parse/ embed/ llm/ extract/ changes/ copilot/ alerts/
+  product/     read queries behind the API, and the dashboard's API client
   db/          migrations (numbered .sql) and connection helpers
 dags/          Airflow DAGs
 transform/     dbt project: seeds (concept map), snapshots (ref.company), models (gold), tests
 app/           api.py (FastAPI), dashboard.py (Streamlit)
-evals/         question set and eval runner (phase 1+)
+evals/         question set, eval runner, CI corpus loader, baseline, reports
 tests/         unit/ and integration/
 docker/        Dockerfiles and Postgres init
+infra/         Terraform for AWS, server boot and deploy scripts (phase 6)
 docs/          DECISIONS.md, DATA_MODEL.md
 ```
 
@@ -127,9 +140,9 @@ docs/          DECISIONS.md, DATA_MODEL.md
 | 1 | Thin slice: latest 10-K for 10 companies → sections → embeddings → cited text answers | **done** |
 | 2 | XBRL numbers, company model (SCD2), dbt gold, semantic layer, router, number guard | **done** |
 | 3 | 3 years of 10-Ks, risk extraction, change detector, Write-Audit-Publish | **done** |
-| 4 | Dashboard, alerts, full API, feedback | next |
-| 5 | 40+ evals, CI eval gate, 50 companies, cost and latency report | |
-| 6 | Optional: Terraform on AWS | |
+| 4 | Dashboard, alerts, full API, feedback | **done** |
+| 5 | 40+ evals, CI eval gate, 50 companies, 10-Qs, Batch API, cost and latency report | **done** |
+| 6 | Optional: Terraform on AWS (one server, S3, SSM, budget alarm) | **code done, not applied** |
 
 ## Phase 0: what was tested
 
@@ -421,3 +434,351 @@ Claude spend in phase 3: $0.544 (extraction $0.153, reports $0.391); total so fa
 - The end-to-end Ask evals were not re-run (retrieval is unchanged and the copilot code only
   gained the generalized guard, which is unit-tested); they are re-run in phase 5.
 - 10-Qs are listed but not downloaded (phase 5). Amendments (10-K/A) are listed, not compared.
+
+## Phase 4: how it works
+
+1. **API** (http://localhost:8020/docs). Fixed, parameterized SQL over published data only
+   (`filinglens.product.queries`); only `POST /ask` calls Claude.
+
+   | Endpoint | Returns |
+   |---|---|
+   | `GET /companies` | every company: latest annual numbers, risk counts, latest compared 10-K, newest filing date per form, alerts in the last 30 days |
+   | `GET /companies/{ticker}/financials?period=annual\|quarterly` | revenue, profits, margins (percent), growth, margin changes (points), each value with its XBRL concept and source filing |
+   | `GET /companies/{ticker}/risks?fiscal_year=` | the risk factors of one 10-K (default: latest), by category, each new / rewritten / unchanged with links to its evidence; risks removed since the prior 10-K |
+   | `GET /changes` | 10-Ks with a what-changed comparison, newest first |
+   | `GET /filings/{accession}/changes` | sections, risk changes, number moves and the cited report for one 10-K |
+   | `GET /alerts` | alerts already sent |
+   | `POST /ask` | cited answer (phases 1-2) |
+   | `POST /feedback` | thumbs up/down and a comment on an answer (`ops.feedback`) |
+
+2. **Dashboard** (http://localhost:8502). It reads everything through the API (D-036).
+   - **Ask**: a question box (with optional companies), the answer with clickable citations
+     (filing sections and SEC filings), "verified" or "unverified" from the guard, the SQL
+     numbers given to the model, the route and cost, and thumbs up/down.
+   - **Company**: latest revenue and margins with their year-over-year changes, risk count;
+     revenue and net income, and margins, over every loaded fiscal year (10 by default, with a
+     table view);
+     risk factors by category for any loaded 10-K, the list with its change status, and the
+     risks removed since the prior 10-K; recent alerts.
+   - **What changed**: every compared 10-K with its counts, then for the chosen one: the cited
+     report (each citation links to the section on sec.gov), new / removed / rewritten risk
+     factors, number moves and paragraph counts by section.
+3. **Alerts** (`config/alerts.yaml`, the `alerts` DAG every 30 minutes, `make alerts`):
+   - an 8-K from a watchlist company with item 1.01, 2.01, 2.02 or 5.02 (8-K/A included);
+   - a new 10-K or 10-Q from a watchlist company. A 10-K's alert includes its what-changed
+     report (counts, new risk titles, number moves, the report and its sources), waiting up to
+     24 hours for it.
+   - Only filings filed in the last 3 days alert (no flood on the first run or a backfill),
+     never twice for the same filing (`ops.alerts`), and a failed send is retried up to 3
+     times (D-038). No LLM is involved.
+   - Emails go through SMTP when `SMTP_HOST` is set (STARTTLS on 587, TLS on 465), and are
+     printed to the log otherwise. `make alerts-test` sends the newest real watchlist 8-K,
+     marked `[TEST]`, without recording it.
+4. **dbt**: new gold model `mart_company_snapshot` (one row per company), built and tested in
+   `audit` like the others (62 nodes now).
+
+## Phase 4: what was tested
+
+**Tested**
+- 270 tests in total (unit + integration), all passing; ruff clean.
+- Unit:
+  - alerts: config loading and validation, 8-K and 10-K/10-Q email text (amendments, report
+    sources limited to the ones cited), the log sender, the SMTP sender (STARTTLS and login,
+    against a fake server), and the missing-settings errors;
+  - API: 404 for unknown tickers, years and filings, 422 for bad parameters, list limits,
+    feedback (201, 404 for an unknown answer, 422 for a rating other than +1/-1);
+  - dashboard helpers: citation links, number formatting, API errors;
+  - **the dashboard, run headless** (`streamlit.testing`) against API responses recorded from
+    the dev database: the Company tab (numbers, risk table and its filter, a bank with no
+    gross margin, an API error shown instead of a crash), the What changed tab (every
+    citation linked, all 20 comparisons including one without a report), and Ask (the
+    answer, its links and cost, thumbs up sent to `/feedback`, an empty question not sent).
+- Integration, on a throwaway database:
+  - alerts: of 7 seeded filings, exactly the 3 that qualify alert (a watched 8-K item, a
+    10-Q, a predecessor CIK's 8-K/A under its successor's ticker); a non-watched item, a
+    non-watchlist company and an old filing don't; a new 10-K waits for its report, then goes
+    out without it after 24 hours; a second run sends nothing; a dry run writes nothing;
+    failed sends are retried and stop at 3 attempts; test alerts are not recorded;
+  - every read endpoint and feedback, on Microsoft's real XBRL facts plus a seeded 10-K
+    comparison, published through dbt Write-Audit-Publish (including the new mart).
+- On the real data (10 dev companies):
+  - **the three dashboard tabs work**: rendered headless for every company and all 20
+    comparisons with no errors, then screenshotted in Chrome (light and dark), from a local
+    run and from the compose `ui` container;
+  - **Ask from the dashboard**: "What does Apple say about supply-chain risk in its latest
+    10-K?" gave a verified answer citing Apple's FY2026 Item 1A, 2 Claude calls, $0.015,
+    6.1 s; the thumbs up landed in `ops.feedback`;
+  - **a test 8-K alert prints correctly**: `filinglens alerts test` printed NVIDIA's 8-K of
+    2026-12-09 (item 5.02) with links to the filing, and inside the Airflow container
+    Microsoft's 8-K of 2026-11-05 (5.02); Microsoft's newer 8-K (item 5.07 only) was rightly
+    skipped. A 10-K alert rendered from Apple's real report reads correctly;
+  - the real alert run (`filinglens alerts run --dry-run`, then the `alerts` DAG) on
+    2026-12-25: nothing due (the newest watchlist 8-K is 10 days old), so nothing was sent;
+  - dbt Write-Audit-Publish: 62/62 nodes passed, 8 relations published.
+- Airflow 3.4.1 (rebuilt images): all 8 DAGs import without errors, and `airflow dags test
+  alerts` succeeded (nothing due; logged in `ops.pipeline_runs`).
+
+Claude spend in phase 4: $0.015 (the one dashboard question); total so far $1.11, from
+`ops.llm_calls`.
+
+**Not tested yet, and known limits**
+- No real email was sent: `SMTP_*` is empty in `.env`, so alerts are printed. The SMTP path is
+  tested against a fake server only. To send for real, set `SMTP_HOST`, `SMTP_USER`,
+  `SMTP_PASSWORD` (for Gmail, an app password), `ALERT_EMAIL_FROM` and `ALERT_EMAIL_TO`.
+- No real alert has fired yet: no watchlist company filed a qualifying 8-K or report in the
+  last 3 days. The scheduled DAG will send the next one.
+- 8-K alerts carry only the item codes; the 8-K text is not downloaded or summarized.
+- The dashboard has no login (accounts are a non-goal) and shows every company to anyone who
+  can reach port 8502.
+- Ask still doesn't use the change data ("what changed in Apple's 10-K?" is answered from the
+  text, not the report), and `risk_count` / `new_risk_count` questions are not routed to the
+  numbers route yet: moved to phase 5 with the eval work.
+- Charts use one light palette (validated for colorblind readers); Streamlit's dark theme
+  keeps the same colors.
+
+## Phase 5: how it works
+
+1. **50 companies** (`config/companies.yaml`): the 50 largest S&P 500 companies by market cap at
+   the close of 2026-12-24 (source in the file). Tickers only; CIKs come from
+   `company_tickers.json`. All 50 file 10-Ks (no 20-F filers to skip). `FILINGLENS_ENV=full`
+   selects this list, `dev` (default) the 10 in `companies.dev.yaml` (D-047).
+2. **10-Qs**: the last 3 per company are downloaded, split into part-qualified items (`I-2` is
+   MD&A, `II-1A` risk factors), chunked, embedded and published like 10-Ks; they are not sent to
+   risk extraction, so they cost nothing to load (D-040). Fiscal quarters follow each company's
+   calendar (Apple's December quarter is FY2026 Q1).
+3. **Ask** knows quarters and forms: "the latest 10-Q", "Q2 FY2027" search the right filing only
+   (filtered by accession number before ranking), quarterly numbers come from SQL with
+   quarter-on-same-quarter growth, risk-factor counts (`risk_count`, `new_risk_count`,
+   `removed_risk_count`) are numbers from `gold.fct_risk_profile`, and "what changed" questions
+   get the published comparison as cited `change` sources (D-043, D-044).
+4. **Batch API** (`filinglens batch extract|explain`, `make backfill`): builds exactly the
+   requests the normal step would send, drops the cached ones, prices the worst case (refusing
+   over $2 without `--yes`, and anything over the monthly budget), sends one Message Batch,
+   and stores each reply in the LLM cache. The normal step then runs and finds every reply in
+   the cache, so the guard and Write-Audit-Publish are unchanged (D-042). Batches are recorded
+   in `ops.llm_batches`, so `filinglens batch collect <id>` resumes after a crash.
+5. **Evals** (`evals/questions.yaml`, 48 questions: 21 text, 13 numbers, 4 both, 3 out of scope,
+   7 what-changed; 10 new ones on 10-Qs with expected values read from the filings):
+   - CI job `evals`: loads a slice of the dev database (`tests/fixtures/evals/corpus.json.gz`,
+     3.8 MB) into a fresh pgvector service and runs the retrieval and number evals; it fails
+     if any metric drops more than 5 points below `evals/baseline.json` (D-045).
+   - `evals_nightly` DAG (06:30 UTC, paused when created): the free evals and the gate, then
+     the full end-to-end run if its estimate fits `EVALS_NIGHTLY_MAX_USD` (default $2); writes
+     `evals/reports/<date>.md` (D-046).
+   - `make eval-gate`, `make eval-router` (about $0.01), `make eval-e2e` (about $0.50).
+6. **Parser** (found by the backfill): filings that label items only in a cross-reference index
+   (GE, Intel) are cut by page or by running title (D-050); a revenue fact smaller than the
+   period's gross profit is no longer picked as revenue (D-049).
+7. **Exhibit 13** (D-052): Wells Fargo's and IBM's 10-Ks only point to the annual report filed
+   as Exhibit 13 ("can be found in the 2025 Annual Report to Shareholders under “Financial
+   Review – Risk Factors”", "Refer to pages 6 through 38"). Download reads each filing's index
+   once and saves its EX-13 documents; `filinglens.parse.references` follows the pointer to the
+   named caption or pages and cuts that text out of the exhibit, and citations link to the
+   exhibit file. The same code reads Wells Fargo's 10-Q, whose Item 2 is only a list of its
+   Financial Review's subsections. `filinglens ingest exhibits` checks filings downloaded
+   earlier.
+
+### Measured cost and latency (2026-12-27 backfill and evals)
+
+| What | Count | Cost | Per unit | Time |
+|---|---|---|---|---|
+| Download (SEC, under 5 requests/s) | 240 filings | $0 | | 2.5 min |
+| Parse, chunk, embed (CPU) | 240 filings, 54,543 chunks in total | $0 | | 19.4 min (4.8 s per filing) |
+| Risk extraction, Haiku, batched (+12 live retries) | 117 10-Ks | $0.316 | **$0.0027 per 10-K** | batch 3.2 min |
+| Publish (audit), XBRL refresh (50 companies), dbt | | $0 | | 2 min |
+| Change detection | 76 comparisons | $0 | | 1 min |
+| What-changed reports, Sonnet, batched | 38 reports | $0.741 | **$0.0195 per report** | batch 1.7 min |
+| **Backfill of 40 companies** | **231 published filings** | **$1.06** | **$0.0046 per filing** | **about 35 min** |
+| Ask (e2e eval, 41 questions, no cache) | 41 answers | $0.437 | **$0.0115 per answer** | p50 4.8 s, p90 6.0 s, max 13.6 s |
+| Exhibit 13 follow-up: 300 filing indexes read, Wells Fargo and IBM (9 filings) staged, extracted live, 2 reports batched | 9 filings | $0.052 | | index 1.8 min, stage 1.3 min |
+
+For comparison, the same work sent live: $0.0051 per 10-K (dev backfill, phase 3) and $0.0391
+per report. Times are wall clock on a MacBook (Apple silicon) with the compose stack.
+
+### Eval scores (2026-12-27, on the 50-company database)
+
+| Eval | Questions | Result |
+|---|---|---|
+| Retrieval (free, CI-gated) | 38 | scope 100%, right item in top 6: 100%, key facts in top 6: 97.6%, numbers 100% |
+| End to end (Claude) | 41 | route 100%, guard passed 100%, citations valid 100%, cited the expected item 100%, numbers 100%, out-of-scope declined 100%, key facts in the answer 96% |
+| Router (Claude, 2026-12-26) | 41 | route 97.6% (since fixed: q26 relabelled as b04), tickers, metrics and forms 100% |
+
+Reports: `evals/reports/2026-12-27-e2e.md`, `evals/reports/2026-12-27-retrieval.md`.
+
+In one line: **300 filings (150 10-Ks, 150 10-Qs) of all 50 companies searchable, every answer
+cited and verified on a 41-question set (96% of key facts), $0.0046 per filing to load and
+$0.0115 per answer.**
+
+## Phase 5: what was tested
+
+**Tested**
+- 348 tests in total (unit + integration), all passing; ruff clean. New in phase 5:
+  - parser: 10-Q items on 8 real 10-Qs (Apple, Microsoft, JPMorgan, J&J, NVIDIA, Exxon, GE,
+    Intel) and 9 real 10-Ks (adding GE and Intel, whose items are only in a cross-reference
+    index); synthetic page-index and trailing-index filings. The new tests fail on the old
+    parser;
+  - Ask: quarterly facts and labels, risk counts, 10-Q filing selection, the 10-K → 10-Q item
+    map, `what_changed` context and its citations through the guard;
+  - Batch API: plan (dedupe, cached requests dropped, worst-case price), submit, collect after
+    a restart, truncated and errored replies not cached, the budget check, and that the batch
+    requests are byte-for-byte what extraction sends (against a fake SDK);
+  - evals: the CI gate (a 10-point drop fails, a 4-point drop passes);
+  - Exhibit 13 (D-052): pointer sentences (caption, pages, within the filing, title lists,
+    Intel's page index left alone), captions vs table-of-contents entries, page numbers at the
+    top or bottom of a page, nested items not indexed twice; real Wells Fargo and IBM 10-Ks with
+    their exhibits and Wells Fargo's 10-Q; the EX-13 rows of a real filing index; and a
+    database test from exhibit download through publish to a citation that links to the
+    exhibit. A guard test checks that the 17 other fixture filings parse byte-for-byte as
+    before.
+- CI: the `evals` job runs on GitHub Actions on the fixture corpus (gate passed, 1m14s).
+- On the real data:
+  - **the backfill** above: 240 filings downloaded with none rejected; Write-Audit-Publish
+    blocked 22 on the first pass: GE, Intel and Wells Fargo (sections not found), IBM (MD&A
+    not found), RTX and Arista (one 41-word risk summary). After the parser fix (D-050) and the
+    summary slack (D-048), 13 of them published; Wells Fargo and IBM stay blocked (D-051);
+  - **the first gold build after the backfill failed `assert_financials_sane`** on 5 rows (P&G
+    FY2013-14, GE 2015 quarters: a wrong `Revenues` fact). Fixed in `int_financial_metrics`
+    (D-049); then 62/62 dbt nodes passed and gold was published;
+  - 3 real Message Batches: 128 + 6 extraction requests and 38 reports, all succeeded;
+  - Ask on 10-Q text (Microsoft), quarterly numbers (NVIDIA Q2 FY2027) and "what changed"
+    (Apple): verified answers, about $0.06;
+  - Airflow: `evals_nightly` run with a $0 cap (gate passed, e2e skipped, report written);
+    no DAG import errors;
+  - **Exhibit 13 on the real data**: all 300 downloaded filings re-parsed with and without the
+    new code: only Wells Fargo's 10-Qs change when no exhibit is present. 300 filing indexes
+    read (6 filings with an EX-13: Wells Fargo's and IBM's 10-Ks); the 9 blocked filings
+    staged, extracted (28-33 risk factors each) and published with none blocked; 4 new
+    comparisons, 2 reports; dbt 62/62; the retrieval eval unchanged (gate passed). Ask about
+    Wells Fargo's risk factors and IBM's MD&A: both verified, cited from the exhibits, $0.030;
+  - `.env` switched to `FILINGLENS_ENV=full`: Airflow, the API and the UI now serve and poll
+    all 50 companies (`/companies` returns 50, `/changes` 100 comparisons).
+
+Claude spend in phase 5: $1.82 (backfill $1.06, evals $0.44, Exhibit 13 $0.08, development
+runs $0.25); total so far $2.94, from `ops.llm_calls`.
+
+**Not tested yet, and known limits**
+- Wells Fargo's 10-Q Part II, Item 1A (searchable, not required, not extracted) comes from the
+  older running-title fallback and runs from its one-paragraph "Risk Factors" to the end of the
+  document; its Part I, Item 1 (financial statements) is only the table of contents (D-052).
+- Exhibit 13 page cutting is checked on IBM only (numbers at the top of each page); a page
+  range in a report whose numbers sit at the bottom is cut the other way, which the unit tests
+  cover but no real filing does yet.
+- The eval questions are about the 10 dev companies; the 40 new companies are covered by the
+  pipeline's audits, not by eval questions with expected answers.
+- The key-fact check matches strings, so an answer that says "General Data Protection
+  Regulation" instead of "GDPR" counts as a miss (q10, q14).
+- Reports were written for the latest 10-K of each new company only; the prior-year
+  comparisons are detected and shown without a report (`filinglens batch explain --all`,
+  about $0.75).
+- The nightly eval DAG has only run with a $0 cap (no Claude calls); it is paused until turned on.
+- 10-Q risk factors (Part II, Item 1A) are searchable but not extracted or compared.
+
+## Phase 6: how it works
+
+FilingLens on one AWS server, built by Terraform in `infra/` (D-053). Nothing here has been
+applied yet: it needs the owner's AWS account (see "Running it" below).
+
+| Piece | What it is |
+|---|---|
+| Server | EC2 `t4g.large` (Graviton arm64, 2 vCPU, 8 GB, 4 GB swap), Ubuntu 24.04, 60 GB encrypted gp3 disk, IMDSv2 only |
+| Stack | the same `docker-compose.yml`, plus `docker-compose.aws.yml`: S3 instead of RustFS, ports on 127.0.0.1, eval reports in `/opt/filinglens/data` |
+| Storage | S3 bucket `filinglens-<account>-<region>`: filings, SEC cache, releases, seed, backups; private, versioned, SSE-S3 |
+| Access | IAM role for the bucket and `/filinglens/*` parameters; Session Manager for shell and port forwarding; no inbound port, no SSH key |
+| Secrets | SSM Parameter Store SecureStrings, copied from `.env` by `make cloud-secrets`; never in Terraform state |
+| Cost alarm | AWS Budgets, $60/month: emails at 50% and 100% of actual cost and at 100% forecast |
+| Backups | `pg_dump` to `s3://…/backups/` at 05:15 UTC, kept 14 days |
+
+**Deploys.** The repo is private, so the server never clones it: `make cloud-deploy` uploads
+`git archive HEAD` (committed files only) to S3 and runs `/usr/local/bin/filinglens-deploy` on
+the server through SSM Run Command. The deploy script writes the server's `.env` from SSM,
+starts Postgres, restores the seed dump if the database is empty, builds the images and starts
+the stack, then waits for the API to be healthy. Uncommitted changes are not deployed.
+
+**Estimated cost** (on-demand, us-east-1, December 2026 prices):
+
+| Item | Running all month | Stopped |
+|---|---|---|
+| EC2 `t4g.large` ($0.0672/h) | $49.06 | $0 |
+| EBS 60 GB gp3 | $4.80 | $4.80 |
+| Public IPv4 address ($0.005/h) | $3.65 | $0 (released while stopped) |
+| S3 (about 2 GB with backups), SSM, Session Manager, Budgets | under $0.20 | under $0.20 |
+| **Total** | **about $58** | **about $5** |
+
+Claude API costs are separate and unchanged: the server uses the same `LLM_MONTHLY_BUDGET_USD`
+cap. Data transfer out is small (answers and dashboards through the tunnel).
+
+### Running it
+
+You need an AWS account, credentials on your machine (`aws configure`), Terraform 1.17, and
+the AWS CLI with its Session Manager plugin.
+
+```bash
+cp infra/terraform.tfvars.example infra/terraform.tfvars   # set alert_email (budget alerts)
+make cloud-init && make cloud-plan     # free: shows what would be created
+make cloud-apply                       # creates the resources: about $58/month while running
+make cloud-secrets                     # .env secrets -> SSM SecureStrings
+make cloud-seed                        # with the local stack up: filings, SEC cache, DB dump -> S3 (1.6 GB)
+make cloud-deploy                      # upload HEAD and deploy (the first one builds about 14 GB of images)
+make cloud-tunnel p=8502               # then open http://localhost:8502 (api 8020, airflow 8082)
+make cloud-stop                        # stop paying for compute; make cloud-start to resume
+```
+
+AWS sends an email to confirm the budget alert subscription: accept it. `make cloud-shell`
+opens a shell on the server; the boot log is `/var/log/cloud-init-output.log`, the deploy
+output is returned by `make cloud-deploy`. Airflow's DAGs start paused, as locally: unpause
+them in the Airflow UI through the tunnel. `make cloud-destroy` deletes everything except
+the bucket (set `force_destroy_bucket = true` to delete it too).
+
+**Restore a backup** (on the server, `make cloud-shell`, then `sudo -i`):
+
+```bash
+source /etc/filinglens.conf && cd /opt/filinglens/app
+aws s3 ls "s3://$FILINGLENS_BUCKET/backups/"
+aws s3 cp "s3://$FILINGLENS_BUCKET/backups/filinglens-<date>.dump" /opt/filinglens/data/restore.dump
+c="docker compose -f docker-compose.yml -f docker-compose.aws.yml"
+$c stop api ui airflow-apiserver airflow-scheduler airflow-dag-processor
+$c exec -T postgres pg_restore -U filinglens -d filinglens --clean --if-exists --no-owner \
+  < /opt/filinglens/data/restore.dump
+$c up -d
+```
+
+A seed restore that failed halfway (the deploy output says so) leaves a partial database; drop
+and recreate it before deploying again: `$c exec postgres dropdb -U filinglens filinglens`, then
+`$c exec postgres createdb -U filinglens filinglens` and `make cloud-deploy`.
+
+## Phase 6: what was tested
+
+**Tested (no AWS account was used: nothing was applied or created)**
+- `terraform fmt`, `init -backend=false` and `validate` (Terraform 1.17.3, AWS provider 6.75.0;
+  the lock file holds checksums for linux amd64/arm64 and macOS arm64); tflint 0.66.0 with the
+  AWS ruleset 0.50.0: no findings. checkov 3.4.17: 35 passed, 0 failed, 6 skipped with reasons.
+- shellcheck 0.11.0 on `deploy.sh`, `backup.sh`, `user_data` as Terraform renders it, and the
+  deploy wrapper it writes: clean. `make infra-check` runs all of these in containers, and a new
+  CI job (`infra`) runs it on every push.
+- `docker compose config` on the merged files: RustFS dropped, every port on 127.0.0.1, S3
+  endpoint and keys empty in all seven app and Airflow services, `init` no longer waits for
+  RustFS.
+- `deploy.sh` run in an Ubuntu 24.04 container with stand-ins for `aws`, `docker` and `curl`:
+  passwords generated once and kept on the second run; `.env` written with mode 600, values with
+  spaces quoted, a missing SEC parameter reported; the seed restored only when the database is
+  empty and a dump exists; a secret with a single quote stops the deploy and leaves the old
+  `.env`; after a rollback the live release is kept along with the two newest.
+- The seed restore, rehearsed locally: `pg_dump -Fc` of the 50-company database (141 MB, 17 s)
+  restored into an empty database with `--no-owner --exit-on-error` (29 s); all 35 tables have
+  the same row counts (853,465 rows), and migrations then find nothing pending.
+- 20 new unit tests (moto for S3 and SSM): secrets written as SecureStrings, empty ones skipped,
+  overwritten on re-run, refused without the required ones or with a value the server can't
+  quote (the value is never shown); the bucket mirror keeps content type and `fetched-at`
+  metadata, copies only new or changed objects and skips the rest on a re-run; the release
+  archive holds committed files only, keeps the execute bit, and `releases/current` follows the
+  latest upload; Run Command polling (not-yet-visible invocation, success, failure, timeout);
+  the S3 client with empty settings uses boto3's default credentials and real S3; CLI arguments.
+
+**Not tested yet**
+- Anything on AWS: `terraform apply`, the first boot (Docker and AWS CLI install), the image
+  build on Graviton, the instance role from inside containers, SSM Run Command and port
+  forwarding, the budget emails, the nightly backup cron. These need the owner's account and
+  start the costs above.
+- Memory under load on 8 GB: measured locally at about 1.8 GB idle; a full re-embedding or a
+  `dbt build` alongside the dashboard has not been measured on the server.
+- OpenLineage (optional in the plan) was not added (D-053).

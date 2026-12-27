@@ -1,0 +1,59 @@
+# Changes for the AWS server (phase 6, D-053). Used as:
+#   docker compose -f docker-compose.yml -f docker-compose.aws.yml up -d
+# - S3 replaces RustFS: empty endpoint and keys, so boto3 uses the server's IAM role.
+# - Ports listen on 127.0.0.1 only (the security group lets nothing in anyway); reach them
+#   with Session Manager port forwarding (`make cloud-tunnel`).
+# - Nightly eval reports go to /opt/filinglens/data, which outlives each release folder.
+
+x-aws-env: &aws-env
+  S3_ENDPOINT_URL: ""
+  S3_ACCESS_KEY: ""
+  S3_SECRET_KEY: ""
+
+x-airflow-aws: &airflow-aws
+  environment:
+    <<: *aws-env
+  volumes:
+    - /opt/filinglens/data/eval-reports:/opt/filinglens/project/evals/reports
+
+services:
+  # Amazon S3 instead: only starts with --profile local-store.
+  rustfs:
+    profiles: ["local-store"]
+
+  postgres:
+    ports: !override
+      - "127.0.0.1:5434:5432"
+
+  init:
+    environment:
+      <<: *aws-env
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+
+  airflow-init:
+    <<: *airflow-aws
+
+  airflow-apiserver:
+    <<: *airflow-aws
+    ports: !override
+      - "127.0.0.1:8082:8080"
+
+  airflow-scheduler:
+    <<: *airflow-aws
+
+  airflow-dag-processor:
+    <<: *airflow-aws
+
+  api:
+    environment:
+      <<: *aws-env
+    ports: !override
+      - "127.0.0.1:8020:8020"
+
+  ui:
+    environment:
+      <<: *aws-env
+    ports: !override
+      - "127.0.0.1:8502:8502"

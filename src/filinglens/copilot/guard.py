@@ -27,7 +27,9 @@ NOT_ANSWERED = "The filings provided do not answer this."
 _BRACKET_RE = re.compile(r"\[([^\[\]]*\b[cfprs]:[^\[\]]*)\]")
 _CHUNK_REF_RE = re.compile(r"\bc:(\d+)\b")
 _SOURCE_REF_RE = re.compile(r"\b([cprs]:\d+)\b")
-_FACT_REF_RE = re.compile(r"\bf:[A-Z][A-Z0-9.\-]*:[a-z_]+:FY\d{4}(?:-FY\d{4})?(?![\w-])")
+_FACT_REF_RE = re.compile(
+    r"\bf:[A-Z][A-Z0-9.\-]*:[a-z_]+:FY\d{4}(?:Q[1-4])?(?:-FY\d{4}(?:Q[1-4])?)?(?![\w-])"
+)
 # A number with an optional currency sign, scale word and percent/points unit.
 _NUM_RE = re.compile(
     r"(?<![\w.])(?P<neg>[-\u2212\u2013])?(?P<cur>\$)?\s?(?P<num>\d[\d,]*(?:\.\d+)?)"
@@ -65,7 +67,7 @@ _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z(\"“*-])|\n+")
 
 class FactLike(Protocol):
     value: Decimal
-    unit: str  # USD | percent | points
+    unit: str  # USD | percent | points | count
 
 
 @dataclass
@@ -161,7 +163,9 @@ def _matches_fact(n: Number, fact: FactLike) -> bool:
             candidates = [
                 (n.value * f, n.half_ulp * f) for f in (1, Decimal("1e6"), Decimal("1e9"))
             ]
-    elif n.unit in (fact.unit, "bare") and fact.unit in ("percent", "points"):
+    elif (n.unit in (fact.unit, "bare") and fact.unit in ("percent", "points")) or (
+        fact.unit == "count" and n.unit == "bare"  # "21 risk factors"
+    ):
         candidates = [(n.value, n.half_ulp)]
     for value, half in candidates:
         if n.signed:
@@ -182,10 +186,13 @@ def check_answer(
     context: Mapping[int, str],
     question: str = "",
     facts: Mapping[str, FactLike] | None = None,
+    extra_sources: Mapping[str, str] | None = None,
 ) -> GuardResult:
     """`context` maps chunk_id -> chunk text; `facts` maps fact ref -> fact, for everything
-    the model was given."""
-    return check_text(answer, {f"c:{k}": v for k, v in context.items()}, question, facts)
+    the model was given. `extra_sources` are other text refs it was given (r:1, p:2, s:3 from
+    a what-changed comparison)."""
+    sources = {f"c:{k}": v for k, v in context.items()} | dict(extra_sources or {})
+    return check_text(answer, sources, question, facts)
 
 
 def check_report(

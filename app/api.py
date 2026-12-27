@@ -1,19 +1,29 @@
-"""FilingLens HTTP API (docs at /docs). Endpoints are added phase by phase (see README)."""
+"""FilingLens HTTP API (docs at /docs).
+
+GET /health, GET /companies, GET /companies/{ticker}/financials,
+GET /companies/{ticker}/risks, GET /changes, GET /filings/{accession}/changes, GET /alerts,
+POST /ask, POST /feedback. Everything except /ask reads published data with fixed SQL
+(filinglens.product.queries); only /ask calls Claude.
+"""
 
 from __future__ import annotations
 
 import logging
 import threading
 from contextlib import asynccontextmanager
+from datetime import date, datetime
 from functools import lru_cache
+from typing import Any, Literal
+from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from filinglens import __version__
 from filinglens.db.connection import connect
 from filinglens.llm.budget import BudgetExceededError
+from filinglens.product import queries
 
 log = logging.getLogger(__name__)
 
@@ -136,3 +146,269 @@ def ask(req: AskRequest) -> AskResponse:
     except BudgetExceededError as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
     return AskResponse(**result.to_dict())
+
+
+# ----------------------------------------------------------------------------- read endpoints
+def _company_or_404(conn, ticker: str) -> dict[str, Any]:
+    c = queries.company(conn, ticker)
+    if c is None:
+        raise HTTPException(status_code=404, detail=f"unknown ticker {ticker.upper()!r}")
+    return c
+
+
+class LatestNumbers(BaseModel):
+    fiscal_year: int | None
+    period_end: date | None
+    revenue: float | None = Field(description="USD")
+    net_income: float | None = Field(description="USD")
+    gross_margin_pct: float | None
+    operating_margin_pct: float | None
+    net_margin_pct: float | None
+    revenue_growth_yoy_pct: float | None
+
+
+class RiskSummary(BaseModel):
+    fiscal_year: int | None
+    risk_count: int | None
+    new_risk_count: int | None
+    removed_risk_count: int | None
+
+
+class Latest10K(BaseModel):
+    accession_no: str | None
+    fiscal_year: int | None
+    filed_at: date | None
+    has_report: bool
+
+
+class CompanyOut(BaseModel):
+    ticker: str
+    name: str
+    cik: str
+    fiscal_year_end: str | None = Field(description="MMDD")
+    latest: LatestNumbers = Field(description="Latest fiscal year with numbers (from XBRL)")
+    risks: RiskSummary
+    latest_10k: Latest10K = Field(description="Latest 10-K compared with the one before")
+    last_filed: dict[str, date | None] = Field(description="Newest filing date per form (live)")
+    alerts_30d: int = Field(description="Alerts sent for filings in the last 30 days (live)")
+    last_alert: date | None
+
+
+@app.get("/companies", response_model=list[CompanyOut])
+def companies() -> list[dict[str, Any]]:
+    """Every loaded company with its latest numbers, risk counts and filing dates."""
+    with connect(autocommit=True) as conn:
+        return queries.list_companies(conn)
+
+
+class FinancialPeriod(BaseModel):
+    fiscal_year: int
+    fiscal_period: str = Field(description="FY, or Q1-Q3 (Q4 is not reported separately)")
+    period_start: date | None
+    period_end: date | None
+    revenue: float | None
+    gross_profit: float | None
+    gross_profit_is_derived: bool | None
+    operating_income: float | None
+    net_income: float | None
+    gross_margin_pct: float | None
+    operating_margin_pct: float | None
+    net_margin_pct: float | None
+    revenue_growth_yoy_pct: float | None
+    net_income_growth_yoy_pct: float | None
+    gross_margin_change_pp: float | None
+    operating_margin_change_pp: float | None
+    net_margin_change_pp: float | None
+    sources: dict[str, dict[str, str | None]] = Field(
+        description="Per value: XBRL concept and the filing it came from"
+    )
+
+
+class FinancialsOut(BaseModel):
+    ticker: str
+    name: str
+    period: Literal["annual", "quarterly"]
+    units: dict[str, str]
+    periods: list[FinancialPeriod]
+
+
+@app.get("/companies/{ticker}/financials", response_model=FinancialsOut)
+def company_financials(
+    ticker: str, period: Literal["annual", "quarterly"] = "annual"
+) -> dict[str, Any]:
+    """Reported numbers per fiscal period from gold.fct_financials (XBRL, via dbt)."""
+    with connect(autocommit=True) as conn:
+        c = _company_or_404(conn, ticker)
+        rows = queries.financials(conn, c["cik"], c["ticker"], annual=period == "annual")
+    return {
+        "ticker": c["ticker"],
+        "name": c["name"],
+        "period": period,
+        "units": {
+            "revenue, gross_profit, operating_income, net_income": "USD",
+            "*_pct": "percent",
+            "*_change_pp": "percentage points versus the prior fiscal year",
+        },
+        "periods": rows,
+    }
+
+
+class Evidence(BaseModel):
+    chunk_id: int
+    item: str | None
+    section_title: str | None
+    sec_url: str
+
+
+class RiskOut(BaseModel):
+    risk_id: int
+    title: str
+    category: str
+    summary: str
+    change: str | None = Field(
+        description="new, rewritten or unchanged versus the previous 10-K (null if none loaded)"
+    )
+    prior_title: str | None
+    evidence: list[Evidence]
+
+
+class RemovedRisk(BaseModel):
+    risk_id: int
+    title: str
+    category: str
+    summary: str
+    fiscal_year: int | None
+
+
+class RisksOut(BaseModel):
+    ticker: str
+    fiscal_year: int
+    accession_no: str
+    filed_at: date
+    sec_url: str
+    available_fiscal_years: list[int]
+    risk_count: int
+    by_category: dict[str, int]
+    risks: list[RiskOut]
+    removed_since_prior: list[RemovedRisk]
+
+
+@app.get("/companies/{ticker}/risks", response_model=RisksOut)
+def company_risks(
+    ticker: str, fiscal_year: int | None = Query(default=None, description="Default: latest")
+) -> dict[str, Any]:
+    """Risk factors extracted from a 10-K's Item 1A, with change status and evidence links."""
+    with connect(autocommit=True) as conn:
+        c = _company_or_404(conn, ticker)
+        out = queries.risks(conn, c["cik"], c["ticker"], fiscal_year)
+    if out is None:
+        raise HTTPException(status_code=404, detail=f"no risk factors for {c['ticker']}")
+    if out["risks"] is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"no 10-K for fiscal {fiscal_year}; available: {out['available_fiscal_years']}",
+        )
+    return out
+
+
+class ChangeSummary(BaseModel):
+    accession_no: str
+    ticker: str
+    company_name: str
+    fiscal_year: int
+    prior_fiscal_year: int | None
+    form: str
+    filed_at: date
+    sections_changed: int | None
+    new_risk_count: int | None
+    removed_risk_count: int | None
+    rewritten_risk_count: int | None
+    number_move_count: int | None
+    has_report: bool
+
+
+@app.get("/changes", response_model=list[ChangeSummary])
+def changes(
+    ticker: str | None = None, limit: int = Query(default=50, ge=1, le=500)
+) -> list[dict[str, Any]]:
+    """Filings with a what-changed comparison, newest first."""
+    with connect(autocommit=True) as conn:
+        return queries.recent_changes(conn, ticker, limit)
+
+
+class FilingChangesOut(BaseModel):
+    accession_no: str
+    ticker: str
+    company_name: str
+    form: str
+    fiscal_year: int
+    filed_at: date
+    sec_url: str | None
+    prior_accession_no: str | None
+    prior_fiscal_year: int | None
+    prior_sec_url: str | None
+    sections: dict[str, Any]
+    risk_counts: dict[str, int | None]
+    risk_changes: dict[str, list[dict[str, Any]]]
+    number_moves: list[dict[str, Any]] = Field(description="From SQL, never from the LLM")
+    report: str | None = Field(description="Markdown; null unless it passed the guard")
+    report_citations: dict[str, dict[str, Any]] = Field(description="ref -> source and SEC link")
+    report_published_at: datetime | None
+    detector_version: str | None
+
+
+@app.get("/filings/{accession_no}/changes", response_model=FilingChangesOut)
+def filing_changes(accession_no: str) -> dict[str, Any]:
+    """What changed in a 10-K versus the company's previous 10-K, with the cited report."""
+    with connect(autocommit=True) as conn:
+        out = queries.filing_changes(conn, accession_no)
+    if out is None:
+        raise HTTPException(status_code=404, detail=f"no what-changed data for {accession_no}")
+    return out
+
+
+class AlertOut(BaseModel):
+    alert_id: int
+    accession_no: str
+    ticker: str
+    kind: str
+    form: str
+    items: list[str]
+    filed_at: date
+    subject: str
+    channel: str
+    status: str
+    created_at: datetime
+    sent_at: datetime | None
+    sec_url: str
+
+
+@app.get("/alerts", response_model=list[AlertOut])
+def alerts(
+    ticker: str | None = None, limit: int = Query(default=50, ge=1, le=500)
+) -> list[dict[str, Any]]:
+    """Alerts already sent (or printed), newest first."""
+    with connect(autocommit=True) as conn:
+        return queries.list_alerts(conn, ticker, limit)
+
+
+class FeedbackRequest(BaseModel):
+    answer_id: UUID
+    rating: Literal[-1, 1] = Field(description="+1 thumbs up, -1 thumbs down")
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class FeedbackOut(BaseModel):
+    feedback_id: int
+    answer_id: UUID
+    rating: int
+
+
+@app.post("/feedback", response_model=FeedbackOut, status_code=201)
+def feedback(req: FeedbackRequest) -> dict[str, Any]:
+    """Thumbs up/down (and an optional comment) on an /ask answer."""
+    with connect(autocommit=True) as conn:
+        fid = queries.save_feedback(conn, req.answer_id, req.rating, req.comment)
+    if fid is None:
+        raise HTTPException(status_code=404, detail=f"unknown answer_id {req.answer_id}")
+    return {"feedback_id": fid, "answer_id": req.answer_id, "rating": req.rating}

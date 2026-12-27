@@ -31,7 +31,9 @@ class Company:
 class Scope:
     companies: tuple[Company, ...]
     fiscal_years: tuple[int, ...]  # empty -> latest per company
-    items: tuple[str, ...] = ()
+    items: tuple[str, ...] = ()  # 10-K item names; mapped to 10-Q items when searching 10-Qs
+    forms: tuple[str, ...] = ()  # empty -> 10-K
+    quarters: tuple[str, ...] = ()  # Q1-Q3, for 10-Qs
 
 
 def _clean_name(name: str) -> str:

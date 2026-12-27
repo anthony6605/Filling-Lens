@@ -3,10 +3,11 @@
 Write:   stage_filings (sections, chunks, embeddings) and extract_risks put a filing's rows in
          the audit schema; the filing's status is 'staged'.
 Audit:   audit_filing() checks the staged rows:
-         - Items 1A and 7 (pipeline.yaml: required_10k_items) exist with at least
-           min_section_chars characters each;
+         - Items 1A and 7 of a 10-K (pipeline.yaml: required_10k_items), or Part I Item 2
+           of a 10-Q (required_10q_items), exist with at least min_section_chars characters;
          - every searchable section has chunks, and every chunk has an embedding;
-         - risk extraction ran and returned at least min_risk_factors risks;
+         - for forms in extract_risk_forms (10-K): risk extraction ran and returned at
+           least min_risk_factors risks;
          - every risk factor passes the pydantic schema (filinglens.llm.schemas.RiskFactor),
            and every chunk id it cites exists and belongs to the same filing.
 Publish: a filing that passes is copied into the silver tables the copilot reads, replacing
@@ -28,7 +29,14 @@ import psycopg
 from pydantic import ValidationError
 
 from filinglens.llm.schemas import RiskFactor
-from filinglens.pipeline.ingest import StepResult, clear_staged, pipeline_config
+from filinglens.pipeline.ingest import (
+    StepResult,
+    clear_staged,
+    embed_items,
+    extracts_risks,
+    pipeline_config,
+    required_items,
+)
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +44,7 @@ log = logging.getLogger(__name__)
 @dataclass
 class StagedFiling:
     accession_no: str
+    form: str = "10-K"
     section_chars: dict[str, int] = field(default_factory=dict)  # item -> characters
     chunks_per_item: dict[str, int] = field(default_factory=dict)
     chunks_without_embedding: int = 0
@@ -48,18 +57,20 @@ def audit_filing(f: StagedFiling, cfg: dict[str, Any]) -> list[str]:
     """Every reason the filing cannot be published (empty list: it can)."""
     problems: list[str] = []
     min_chars = int(cfg["min_section_chars"])
-    for item in cfg["required_10k_items"]:
+    for item in required_items(cfg, f.form):
         n = f.section_chars.get(item)
         if n is None:
             problems.append(f"item {item} missing")
         elif n < min_chars:
             problems.append(f"item {item} has {n} chars (min {min_chars})")
-    for item in sorted(set(cfg["embed_items"]) & set(f.section_chars)):
+    for item in sorted(embed_items(cfg, f.form) & set(f.section_chars)):
         if f.chunks_per_item.get(item, 0) == 0:
             problems.append(f"item {item} has no chunks")
     if f.chunks_without_embedding:
         problems.append(f"{f.chunks_without_embedding} chunks have no embedding")
 
+    if not extracts_risks(cfg, f.form):
+        return problems
     ex = f.extraction
     if ex is None:
         problems.append("risk factors were not extracted")
@@ -88,7 +99,10 @@ def audit_filing(f: StagedFiling, cfg: dict[str, Any]) -> list[str]:
 
 
 def load_staged(conn: psycopg.Connection, accession_no: str) -> StagedFiling:
-    f = StagedFiling(accession_no)
+    row = conn.execute(
+        "SELECT form FROM bronze.filing_manifest WHERE accession_no=%s", (accession_no,)
+    ).fetchone()
+    f = StagedFiling(accession_no, form=row["form"] if row else "10-K")
     for r in conn.execute(
         "SELECT item, char_count FROM audit.filing_sections WHERE accession_no=%s", (accession_no,)
     ):
@@ -121,10 +135,11 @@ _PUBLISH_SQL = [
     "DELETE FROM silver.filing_sections WHERE accession_no = %(acc)s",  # chunks cascade
     """
     INSERT INTO silver.filing_sections (section_id, accession_no, cik, form, fiscal_year,
-        fiscal_period, item, title, text, char_count, text_hash, method, char_start, anchor)
+        fiscal_period, item, title, text, char_count, text_hash, method, char_start, anchor,
+        source_doc)
     OVERRIDING SYSTEM VALUE
     SELECT section_id, accession_no, cik, form, fiscal_year, fiscal_period, item, title, text,
-           char_count, text_hash, method, char_start, anchor
+           char_count, text_hash, method, char_start, anchor, source_doc
     FROM audit.filing_sections WHERE accession_no = %(acc)s
     """,
     """
@@ -170,8 +185,10 @@ _READY_SQL = (
 )
 _READY_WITH_RISKS_SQL = """
 SELECT m.accession_no FROM bronze.filing_manifest m
-JOIN audit.risk_extractions x ON x.accession_no = m.accession_no
-WHERE m.status = 'staged' ORDER BY m.filed_at
+LEFT JOIN audit.risk_extractions x ON x.accession_no = m.accession_no
+WHERE m.status = 'staged'
+  AND (x.accession_no IS NOT NULL OR NOT m.form = ANY(%(extract_forms)s))
+ORDER BY m.filed_at
 """
 
 
@@ -183,7 +200,8 @@ def audit_and_publish(
     without waiting for it and the risk checks are skipped."""
     cfg = cfg or pipeline_config()
     ready_sql = _READY_WITH_RISKS_SQL if require_risks else _READY_SQL
-    ready = [r["accession_no"] for r in conn.execute(ready_sql)]
+    params = {"extract_forms": cfg.get("extract_risk_forms", ["10-K"])}
+    ready = [r["accession_no"] for r in conn.execute(ready_sql, params if require_risks else None)]
     result = StepResult(rows_in=len(ready))
     for acc in ready:
         staged = load_staged(conn, acc)

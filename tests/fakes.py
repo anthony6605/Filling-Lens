@@ -61,7 +61,10 @@ class FakeSdk:
         )
 
 
-def route_reply(route, tickers, *, metrics=(), fiscal_years=(), last_n_years=None, items=()):
+def route_reply(
+    route, tickers, *, metrics=(), fiscal_years=(), last_n_years=None, items=(), forms=(),
+    fiscal_quarters=(), what_changed=False,
+):  # fmt: skip
     """The router's structured-output JSON, as the API would return it."""
     return json.dumps(
         {
@@ -71,5 +74,61 @@ def route_reply(route, tickers, *, metrics=(), fiscal_years=(), last_n_years=Non
             "last_n_years": last_n_years,
             "metrics": list(metrics),
             "items": list(items),
+            "forms": list(forms),
+            "fiscal_quarters": list(fiscal_quarters),
+            "what_changed": what_changed,
         }
     )
+
+
+class FakeBatchSdk(FakeSdk):
+    """FakeSdk plus messages.batches: each batch answers its requests from `replies` (by
+    order), after `polls` status checks. `fail` lists request indexes that error."""
+
+    def __init__(self, replies, *, polls=1, fail=(), stop_reasons=None, **kw):
+        super().__init__(replies, **kw)
+        self.polls, self.fail = polls, set(fail)
+        self.stop_reasons = stop_reasons or {}
+        self.batches: dict[str, dict] = {}
+        self.messages.batches = SimpleNamespace(
+            create=self._b_create, retrieve=self._b_retrieve, results=self._b_results
+        )
+        self._n = 0
+
+    def _b_create(self, *, requests):
+        bid = f"msgbatch_{len(self.batches) + 1:03d}"
+        self.batches[bid] = {"requests": list(requests), "checks": 0}
+        return SimpleNamespace(id=bid, processing_status="in_progress")
+
+    def _b_retrieve(self, bid):
+        b = self.batches[bid]
+        b["checks"] += 1
+        done = b["checks"] > self.polls
+        counts = SimpleNamespace(processing=0 if done else len(b["requests"]), succeeded=0)
+        return SimpleNamespace(
+            id=bid, processing_status="ended" if done else "in_progress", request_counts=counts
+        )
+
+    def _b_results(self, bid):
+        for req in self.batches[bid]["requests"]:
+            i = self._n
+            self._n += 1
+            if i in self.fail:
+                err = SimpleNamespace(error=SimpleNamespace(type="overloaded_error"))
+                yield SimpleNamespace(
+                    custom_id=req["custom_id"], result=SimpleNamespace(type="errored", error=err)
+                )
+                continue
+            self.requests.append(req["params"])
+            msg = SimpleNamespace(
+                model=req["params"]["model"],
+                content=[SimpleNamespace(type="text", text=self.replies.pop(0))],
+                usage=SimpleNamespace(
+                    input_tokens=self.input_tokens, output_tokens=self.output_tokens,
+                    cache_creation_input_tokens=0, cache_read_input_tokens=0,
+                ),
+                stop_reason=self.stop_reasons.get(i, self.stop_reason),
+            )  # fmt: skip
+            yield SimpleNamespace(
+                custom_id=req["custom_id"], result=SimpleNamespace(type="succeeded", message=msg)
+            )

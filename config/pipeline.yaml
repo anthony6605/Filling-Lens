@@ -1,18 +1,26 @@
 # What the ingestion pipeline lists and downloads.
-# Phase 3: the 3 newest 10-Ks per company (enough for two year-over-year comparisons).
-# 10-Qs are listed but not downloaded until phase 5.
+# The 3 newest 10-Ks per company (enough for two year-over-year comparisons) and, since
+# phase 5, the 3 newest 10-Qs.
 
 # Forms added to bronze.filing_manifest by edgar_poll (metadata only).
 list_forms: [10-K, 10-K/A, 10-Q, 10-Q/A, 8-K, 8-K/A]
 
 # Forms whose primary document is downloaded and parsed.
-download_forms: [10-K]
+download_forms: [10-K, 10-Q]
 
-# How many of the newest original (non-amended) 10-Ks to keep per company.
-annual_reports: 3
+# How many of the newest original (non-amended) filings to keep per company.
+annual_reports: 3     # 10-K
+quarterly_reports: 3  # 10-Q
+
+# Forms whose Item 1A goes through risk-factor extraction (Claude). A 10-Q's Item 1A usually
+# only says whether anything changed since the 10-K, so 10-Qs are parsed and searchable
+# but not extracted.
+extract_risk_forms: [10-K]
 
 # Sections that must exist (with at least min_chars characters) for a 10-K to be published.
 required_10k_items: ["1A", "7"]
+# 10-Q items are labelled by part: I-2 is Part I, Item 2 (MD&A); II-1A is Part II, Item 1A.
+required_10q_items: ["I-2"]
 min_section_chars: 2000
 # Risk extraction (Item 1A) must return at least this many risk factors to publish.
 min_risk_factors: 3
@@ -32,3 +40,5 @@ query_instruction: "Represent this sentence for searching relevant passages: "
 # Items that are chunked and embedded for search. Exhibits (15), the 10-K summary (16) and
 # Part III items (10-14, usually incorporated by reference) are kept as sections only.
 embed_items: ["1", "1A", "1B", "1C", "2", "3", "5", "7", "7A", "8", "9A"]
+# 10-Q: financial statements and notes, MD&A, market risk, legal proceedings, risk factors.
+embed_items_10q: ["I-1", "I-2", "I-3", "II-1", "II-1A"]

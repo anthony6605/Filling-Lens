@@ -1,6 +1,8 @@
 # FilingLens eval set over the dev companies. Owner: review and edit.
 # Phase 1: 15 text questions. Phase 2: 10 numbers, 3 both, 3 out_of_scope.
-# Phase 3: 7 changes (known new risk factors). Grows to 40+ in phase 5.
+# Phase 3: 7 changes (known new risk factors).
+# Phase 5: 6 text, 3 numbers and 1 both question answered from 10-Qs
+# (41 questions sent to /ask, 48 in all).
 #
 # Every question has an expected `route` (numbers | text | both | out_of_scope).
 # Fields (text and both):
@@ -8,11 +10,14 @@
 #   items                acceptable 10-K items for the evidence (first = primary)
 #   key_facts            phrases the retrieved chunks and the answer should contain
 #                        (case-insensitive; written from the filing text)
+#   form, fiscal_period  for a question about a 10-Q: form 10-Q and its fiscal quarter
+#                        (items are then 10-Q items: I-2 is MD&A, II-1A risk factors)
 # Fields (numbers and both):
 #   expect               list of {metric, fiscal_year, value, unit}: unit USD (dollars) or
 #                        percent. Values were computed from the figures printed in each
 #                        company's 10-K income statement, not from FilingLens's own data.
-#                        Accepted within 0.5% (relative).
+#                        Accepted within 0.5% (relative). A quarterly figure also has
+#                        fiscal_period (Q1-Q3) and comes from that 10-Q's income statement.
 # Fields (changes):
 #   ticker, fiscal_year, prior_fiscal_year  the 10-K and the one it is compared with
 #   new_risk             words a risk factor labelled `new` must contain (title or summary)
@@ -221,6 +226,92 @@ questions:
     question: Is Microsoft a better investment than Alphabet?
 
   # ------------------------------------------------------------------ changes (phase 3)
+  # ---- phase 5: 10-Qs (key facts and values from each 10-Q's own text)
+  - id: q20
+    type: text
+    question: What did Microsoft's latest 10-Q say about Azure and Microsoft Cloud growth?
+    ticker: MSFT
+    fiscal_year: 2027
+    form: 10-Q
+    fiscal_period: Q1
+    items: ["I-2"]
+    key_facts: [Azure, 48%, Microsoft Cloud]
+  - id: q21
+    type: text
+    question: What drove NVIDIA's Data Center revenue in its most recent quarter?
+    ticker: NVDA
+    fiscal_year: 2027
+    form: 10-Q
+    fiscal_period: Q3
+    items: ["I-2"]
+    key_facts: [Rubin, Blackwell]
+  - id: q22
+    type: text
+    question: What did Apple say about tariffs in its 10-Q for the third quarter of fiscal 2026?
+    ticker: AAPL
+    fiscal_year: 2026
+    form: 10-Q
+    fiscal_period: Q3
+    items: ["I-2", "II-1A"]
+    key_facts: [tariffs, China]
+  - id: q23
+    type: text
+    question: How much did eCommerce contribute to Walmart U.S. comparable sales last quarter?
+    ticker: WMT
+    fiscal_year: 2027
+    form: 10-Q
+    fiscal_period: Q3
+    items: ["I-2"]
+    key_facts: [eCommerce, 5.1%]
+  - id: q24
+    type: text
+    question: What were Amazon's cash capital expenditures in the third quarter of 2026, according to its 10-Q?
+    ticker: AMZN
+    fiscal_year: 2026
+    form: 10-Q
+    fiscal_period: Q3
+    items: ["I-2"]
+    key_facts: [$75.9 billion]
+  - id: q25
+    type: text
+    question: Where does JPMorgan's latest 10-Q point readers for its risk factors?
+    ticker: JPM
+    fiscal_year: 2026
+    form: 10-Q
+    fiscal_period: Q3
+    items: ["II-1A"]
+    key_facts: [2025 Form 10-K]
+  - id: b04
+    type: both
+    question: What was Apple's gross margin last quarter, and what did its 10-Q say about memory costs?
+    ticker: AAPL
+    fiscal_year: 2026
+    form: 10-Q
+    fiscal_period: Q3
+    items: ["I-2", "II-1A"]
+    key_facts: [memory]
+    expect:
+      - {metric: gross_margin, fiscal_year: 2026, fiscal_period: Q3, value: 50.056, unit: percent}
+  - id: n11
+    type: numbers
+    question: What were NVIDIA's revenue and gross margin in the third quarter of fiscal 2027?
+    ticker: NVDA
+    expect:
+      - {metric: revenue, fiscal_year: 2027, fiscal_period: Q3, value: 115844000000, unit: USD}
+      - {metric: gross_margin, fiscal_year: 2027, fiscal_period: Q3, value: 74.821, unit: percent}
+  - id: n12
+    type: numbers
+    question: What was Microsoft's operating income in the first quarter of fiscal 2027?
+    ticker: MSFT
+    expect:
+      - {metric: operating_income, fiscal_year: 2027, fiscal_period: Q1, value: 45915000000, unit: USD}
+  - id: n13
+    type: numbers
+    question: What was Apple's net income in its fiscal third quarter of 2026?
+    ticker: AAPL
+    expect:
+      - {metric: net_income, fiscal_year: 2026, fiscal_period: Q3, value: 29789000000, unit: USD}
+
   - id: c01
     type: changes
     question: What new risk factors did Johnson & Johnson add in its latest 10-K?

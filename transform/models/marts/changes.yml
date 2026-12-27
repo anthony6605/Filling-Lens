@@ -73,3 +73,21 @@ models:
         data_tests: [not_null]
       - name: has_report
         data_tests: [not_null]
+
+  - name: mart_company_snapshot
+    description: >
+      One row per company: latest annual numbers, latest risk profile and the latest 10-K
+      with a what-changed comparison. Read by GET /companies and the dashboard.
+    data_tests:
+      - max_shrink:
+          arguments:
+            published_schema: gold
+    columns:
+      - name: ticker
+        data_tests: [unique, not_null]
+      - name: company_name
+        data_tests: [not_null]
+      - name: cik
+        data_tests: [unique, not_null]
+      - name: latest_10k_has_report
+        data_tests: [not_null]

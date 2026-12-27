@@ -1,11 +1,11 @@
-# Eval report: retrieval (2026-12-25 13:32 UTC)
+# Eval report: retrieval (2026-12-25 18:23 UTC)
 
 ## Summary
 
-- **questions**: 28
+- **questions**: 38
 - **scope_accuracy**: 1.000
 - **item_recall_at_6**: 1.000
-- **fact_recall_at_6**: 0.967
+- **fact_recall_at_6**: 0.976
 - **number_accuracy**: 1.000
 
 ## Questions
@@ -27,6 +27,12 @@
 | q13 | True | True | 1.00 | ['8', '1A', '8', '8', '8', '8'] |
 | q14 | True | True | 1.00 | ['1A', '7', '1A', '7', '7', '1A'] |
 | q15 | True | True | 1.00 | ['7', '7', '8', '8', '8', '7'] |
+| q20 | True | True | 1.00 | ['I-2', 'I-2', 'I-2', 'I-2', 'I-2', 'I-2'] |
+| q21 | True | True | 1.00 | ['I-2', 'I-2', 'I-2', 'I-2', 'I-1', 'I-1'] |
+| q22 | True | True | 1.00 | ['I-2', 'I-1', 'I-1', 'I-2', 'I-1', 'I-1'] |
+| q23 | True | True | 1.00 | ['I-2', 'I-2', 'I-2', 'I-2', 'I-1', 'I-1'] |
+| q24 | True | True | 1.00 | ['I-2', 'I-1', 'I-2', 'I-1', 'I-1', 'I-1'] |
+| q25 | True | True | 1.00 | ['I-2', 'I-2', 'II-1A', 'I-2', 'I-2', 'I-2'] |
 
 ## Numbers (decoupled)
 
@@ -46,3 +52,8 @@
 | b01 | MSFT operating_margin FY2026 | 46.78 | 46.78 | True |
 | b02 | NVDA revenue_growth_yoy FY2026 | 65.47 | 65.47 | True |
 | b03 | WMT operating_margin FY2026 | 4.18 | 4.18 | True |
+| b04 | AAPL gross_margin FY2026 Q3 | 50.06 | 50.06 | True |
+| n11 | NVDA revenue FY2027 Q3 | 115844000000.00 | 115844000000.00 | True |
+| n11 | NVDA gross_margin FY2027 Q3 | 74.82 | 74.82 | True |
+| n12 | MSFT operating_income FY2027 Q1 | 45915000000.00 | 45915000000.00 | True |
+| n13 | AAPL net_income FY2026 Q3 | 29789000000.00 | 29789000000.00 | True |
