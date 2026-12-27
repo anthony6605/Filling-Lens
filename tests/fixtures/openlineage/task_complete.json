@@ -1,0 +1,224 @@
+{
+ "eventTime": "2026-12-27T14:46:42.160606+00:00",
+ "eventType": "COMPLETE",
+ "inputs": [
+  {
+   "facets": {},
+   "name": "filinglens.silver.companies",
+   "namespace": "postgres://postgres:5432"
+  }
+ ],
+ "job": {
+  "facets": {
+   "jobType": {
+    "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+    "_schemaURL": "https://openlineage.io/spec/facets/2-0-4/JobTypeJobFacet.json#/$defs/JobTypeJobFacet",
+    "integration": "AIRFLOW",
+    "jobType": "TASK",
+    "processingType": "BATCH"
+   },
+   "ownership": {
+    "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+    "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/OwnershipJobFacet.json#/$defs/OwnershipJobFacet",
+    "owners": [
+     {
+      "name": "airflow"
+     }
+    ]
+   }
+  },
+  "name": "lineage_probe.work",
+  "namespace": "filinglens"
+ },
+ "outputs": [
+  {
+   "facets": {},
+   "name": "bronze/probe",
+   "namespace": "s3://filinglens"
+  }
+ ],
+ "producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+ "run": {
+  "facets": {
+   "airflow": {
+    "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+    "_schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet",
+    "dag": {
+     "dag_id": "lineage_probe",
+     "fileloc": "/opt/airflow/probe-dags/lineage_probe.py",
+     "owner": "airflow",
+     "owner_links": {},
+     "start_date": "2026-01-01T00:00:00+00:00",
+     "tags": "[]",
+     "timetable": {},
+     "timetable_summary": "None"
+    },
+    "dagRun": {
+     "clear_number": 0,
+     "conf": {},
+     "dag_id": "lineage_probe",
+     "data_interval_end": "2026-12-27T14:46:38.427869+00:00",
+     "data_interval_start": "2026-12-27T14:46:38.427869+00:00",
+     "logical_date": "2026-12-27T14:46:38.427869+00:00",
+     "run_after": "2026-12-27T14:46:39.273259+00:00",
+     "run_id": "manual__2026-12-27T14:46:39.273259+00:00",
+     "run_type": "manual",
+     "start_date": "2026-12-27T14:46:39.299718+00:00",
+     "triggering_user_name": "dag_test"
+    },
+    "task": {
+     "depends_on_past": false,
+     "downstream_task_ids": "[]",
+     "executor_config": {},
+     "ignore_first_depends_on_past": false,
+     "inlets": "[]",
+     "inlets_list": [],
+     "mapped": false,
+     "multiple_outputs": false,
+     "operator_class": "_PythonExternalDecoratedOperator",
+     "operator_class_path": "airflow.providers.standard.decorators.external_python._PythonExternalDecoratedOperator",
+     "operator_provider_version": "1.22.1",
+     "outlets": "[{'uri': 'probe_done', 'extra': {}, 'type': 'asset'}]",
+     "outlets_list": [
+      {
+       "extra": {},
+       "type": "asset",
+       "uri": "probe_done"
+      }
+     ],
+     "owner": "airflow",
+     "priority_weight": 1,
+     "queue": "default",
+     "retries": 0,
+     "retry_delay": "300.0 seconds",
+     "retry_exponential_backoff": 0,
+     "task_id": "work",
+     "trigger_rule": "all_success",
+     "upstream_task_ids": "[]",
+     "wait_for_downstream": false,
+     "wait_for_past_depends_before_skipping": false
+    },
+    "taskInstance": {
+     "dag_version_id": "01a2b7f7-7d41-7f3e-b73d-61d783f46c43",
+     "duration": 2.265929,
+     "end_date": "2026-12-27T14:46:42.160606+00:00",
+     "id": "01a2b7f7-c9d1-7e7c-ab42-c087cf36f268",
+     "log_url": "http://localhost:8080/dags/lineage_probe/runs/manual__2026-12-27T14%3A46%3A39.273259%2B00%3A00/tasks/work?try_number=1",
+     "max_tries": 0,
+     "start_date": "2026-12-27T14:46:39.894677+00:00",
+     "state": "success",
+     "try_number": 1
+    },
+    "taskUuid": "01a2b7f7-c65b-718b-bf91-9151f74c2a21"
+   },
+   "nominalTime": {
+    "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+    "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/NominalTimeRunFacet.json#/$defs/NominalTimeRunFacet",
+    "nominalEndTime": "2026-12-27T14:46:38.427869+00:00",
+    "nominalStartTime": "2026-12-27T14:46:38.427869+00:00"
+   },
+   "parent": {
+    "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+    "_schemaURL": "https://openlineage.io/spec/facets/1-2-0/ParentRunFacet.json#/$defs/ParentRunFacet",
+    "job": {
+     "facets": {
+      "jobType": {
+       "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+       "_schemaURL": "https://openlineage.io/spec/facets/2-0-4/JobTypeJobFacet.json#/$defs/JobTypeJobFacet",
+       "integration": "AIRFLOW",
+       "jobType": "DAG",
+       "processingType": "BATCH"
+      }
+     },
+     "name": "lineage_probe",
+     "namespace": "filinglens"
+    },
+    "root": {
+     "job": {
+      "facets": {
+       "jobType": {
+        "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+        "_schemaURL": "https://openlineage.io/spec/facets/2-0-4/JobTypeJobFacet.json#/$defs/JobTypeJobFacet",
+        "integration": "AIRFLOW",
+        "jobType": "DAG",
+        "processingType": "BATCH"
+       }
+      },
+      "name": "lineage_probe",
+      "namespace": "filinglens"
+     },
+     "run": {
+      "facets": {},
+      "runId": "01a2b7f7-c65b-7eba-9acf-5b2d1c0e0f3a"
+     }
+    },
+    "run": {
+     "facets": {},
+     "runId": "01a2b7f7-c65b-7eba-9acf-5b2d1c0e0f3a"
+    }
+   },
+   "processing_engine": {
+    "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+    "_schemaURL": "https://openlineage.io/spec/facets/1-1-1/ProcessingEngineRunFacet.json#/$defs/ProcessingEngineRunFacet",
+    "name": "Airflow",
+    "openlineageAdapterVersion": "2.21.2",
+    "version": "3.4.1"
+   },
+   "tags": {
+    "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+    "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/TagsRunFacet.json#/$defs/TagsRunFacet",
+    "tags": [
+     {
+      "key": "openlineage_client_version",
+      "source": "OPENLINEAGE_CLIENT",
+      "value": "1.55.0"
+     }
+    ]
+   },
+   "unknownSourceAttribute": {
+    "_producer": "https://github.com/apache/airflow/tree/providers-openlineage/2.21.2",
+    "_schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet",
+    "unknownItems": [
+     {
+      "name": "_PythonExternalDecoratedOperator",
+      "properties": {
+       "depends_on_past": false,
+       "downstream_task_ids": "[]",
+       "executor_config": {},
+       "ignore_first_depends_on_past": false,
+       "inlets": "[]",
+       "inlets_list": [],
+       "mapped": false,
+       "multiple_outputs": false,
+       "operator_class": "_PythonExternalDecoratedOperator",
+       "operator_class_path": "airflow.providers.standard.decorators.external_python._PythonExternalDecoratedOperator",
+       "operator_provider_version": "1.22.1",
+       "outlets": "[{'uri': 'probe_done', 'extra': {}, 'type': 'asset'}]",
+       "outlets_list": [
+        {
+         "extra": {},
+         "type": "asset",
+         "uri": "probe_done"
+        }
+       ],
+       "owner": "airflow",
+       "priority_weight": 1,
+       "queue": "default",
+       "retries": 0,
+       "retry_delay": "300.0 seconds",
+       "retry_exponential_backoff": 0,
+       "task_id": "work",
+       "trigger_rule": "all_success",
+       "upstream_task_ids": "[]",
+       "wait_for_downstream": false,
+       "wait_for_past_depends_before_skipping": false
+      },
+      "type": "operator"
+     }
+    ]
+   }
+  },
+  "runId": "01a2b7f7-c65b-718b-bf91-9151f74c2a21"
+ },
+ "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent"
+}

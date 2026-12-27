@@ -25,9 +25,10 @@ RUN /opt/filinglens/venv/bin/python -c \
 ENV HF_HUB_OFFLINE=1
 
 USER airflow
-# The slim image ships without a Postgres driver; install the postgres extra under Airflow's
-# official constraints so nothing else in Airflow's environment moves.
-RUN pip install --no-cache-dir "apache-airflow[postgres]==3.4.1" \
+# The slim image ships without a Postgres driver or the OpenLineage provider; install both
+# extras under Airflow's official constraints (openlineage provider 2.21.2) so nothing else
+# in Airflow's environment moves.
+RUN pip install --no-cache-dir "apache-airflow[postgres,openlineage]==3.4.1" \
     --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.12.txt
 WORKDIR /opt/airflow
 ENV FILINGLENS_PYTHON=/opt/filinglens/venv/bin/python CONFIG_DIR=/opt/filinglens/project/config \

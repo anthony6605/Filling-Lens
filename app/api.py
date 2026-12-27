@@ -2,25 +2,30 @@
 
 GET /health, GET /companies, GET /companies/{ticker}/financials,
 GET /companies/{ticker}/risks, GET /changes, GET /filings/{accession}/changes, GET /alerts,
-POST /ask, POST /feedback. Everything except /ask reads published data with fixed SQL
-(filinglens.product.queries); only /ask calls Claude.
+GET /lineage, POST /ask, POST /feedback. Everything except /ask reads published data with
+fixed SQL (filinglens.product.queries); only /ask calls Claude. POST /api/v1/lineage receives
+Airflow's OpenLineage events (it needs LINEAGE_API_KEY; D-054).
 """
 
 from __future__ import annotations
 
+import hmac
+import json
 import logging
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from functools import lru_cache
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from filinglens import __version__
+from filinglens import __version__, lineage
+from filinglens.config import get_settings
 from filinglens.db.connection import connect
 from filinglens.llm.budget import BudgetExceededError
 from filinglens.product import queries
@@ -412,3 +417,61 @@ def feedback(req: FeedbackRequest) -> dict[str, Any]:
     if fid is None:
         raise HTTPException(status_code=404, detail=f"unknown answer_id {req.answer_id}")
     return {"feedback_id": fid, "answer_id": req.answer_id, "rating": req.rating}
+
+
+# ----------------------------------------------------------------------------- lineage (D-054)
+
+MAX_LINEAGE_EVENT_BYTES = 1_000_000
+_PRUNE_EVERY_S = 3600.0
+_last_prune = 0.0
+
+
+def _check_lineage_key(request: Request) -> None:
+    key = get_settings().lineage_api_key
+    if key is None:
+        raise HTTPException(status_code=503, detail="LINEAGE_API_KEY is not set on the API")
+    auth = request.headers.get("authorization", "")
+    scheme, _, given = auth.partition(" ")
+    expected = key.get_secret_value().encode()
+    if scheme.lower() != "bearer" or not hmac.compare_digest(given.encode(), expected):
+        raise HTTPException(status_code=401, detail="missing or wrong lineage API key")
+
+
+@app.post("/api/v1/lineage", status_code=201)
+async def receive_lineage(request: Request) -> dict[str, Any]:
+    """OpenLineage HTTP transport endpoint (the path Marquez uses), for Airflow's provider."""
+    global _last_prune
+    _check_lineage_key(request)
+    body = await request.body()
+    if len(body) > MAX_LINEAGE_EVENT_BYTES:
+        raise HTTPException(status_code=413, detail="event too large")
+    try:
+        ev = lineage.parse_event(json.loads(body))
+    except (ValueError, UnicodeDecodeError) as e:  # json.JSONDecodeError is a ValueError
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    with connect(autocommit=True) as conn:
+        stored = lineage.save_event(conn, ev)
+        if time.monotonic() - _last_prune > _PRUNE_EVERY_S:
+            _last_prune = time.monotonic()
+            deleted = lineage.prune(conn, get_settings().lineage_retention_days)
+            if deleted:
+                log.info("lineage: pruned %d old events", deleted)
+    return {"stored": stored, "job": ev.job_name, "eventType": ev.event_type}
+
+
+@app.get("/lineage")
+def lineage_graph(
+    dataset: str | None = Query(default=None, description="only what is upstream/downstream"),
+    days: int = Query(default=30, ge=1, le=365),
+    format: Literal["json", "dot"] = "json",
+) -> Any:
+    """Datasets and the tasks that read and write them, from the last `days` of events."""
+    with connect(autocommit=True) as conn:
+        g = lineage.load_graph(conn, days)
+    if dataset is not None:
+        if dataset not in g.datasets:
+            raise HTTPException(status_code=404, detail=f"no task reads or writes {dataset!r}")
+        g = g.around(dataset)
+    if format == "dot":
+        return JSONResponse({"dot": lineage.to_dot(g, highlight=dataset)})
+    return lineage.graph_json(g)

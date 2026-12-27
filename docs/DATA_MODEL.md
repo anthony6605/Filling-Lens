@@ -9,7 +9,7 @@ One PostgreSQL 16 database with pgvector. Schemas:
 | `audit` | pipeline / dbt | Write-Audit-Publish staging: `filing_sections`, `chunks`, `risk_extractions`, `risk_factors`, `change_reports` (pipeline), and every dbt model while it is built and tested |
 | `gold` | dbt | `fct_financials`, `fct_financials_annual`, `metricflow_time_spine` (phase 2); `fct_risk_profile`, `mart_filing_changes` (phase 3); `mart_company_snapshot` (phase 4) |
 | `ref` | dbt / pipeline | `company_snapshot` + `company` view (SCD2, dbt), `concept_map` (dbt seed), `fiscal_calendar` (pipeline) |
-| `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `alerts` (phase 4), `llm_batches`, `llm_batch_requests` (phase 5), `pipeline_runs`, `rate_limits`, `schema_migrations` |
+| `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `alerts` (phase 4), `llm_batches`, `llm_batch_requests` (phase 5), `lineage_events` (phase 6), `pipeline_runs`, `rate_limits`, `schema_migrations` |
 
 Raw files live in object storage, not in Postgres:
 - `bronze/filings/<cik>/<accession>/<primary_document>`
@@ -146,3 +146,19 @@ Changing to a model with another dimension needs a new migration and a re-embed.
 
 The source of truth is `src/filinglens/db/migrations/` for tables the pipeline owns and
 `transform/` (dbt) for `gold` and the dbt-owned `ref` objects.
+
+## Lineage (phase 6)
+
+`ops.lineage_events`: one row per OpenLineage event Airflow sends (D-054), keyed by
+`(run_id, job_name, event_type, event_time)` so a resent event is ignored. `job_name` is
+`<dag_id>.<task_id>` for a task (`parent_job_name` = the DAG) or `<dag_id>` for a DAG run.
+`inputs` and `outputs` are `[{namespace, name}]` as declared in `dags/lineage_datasets.py`:
+
+| Dataset | namespace | name |
+|---|---|---|
+| Postgres table | `postgres://postgres:5432` | `filinglens.<schema>.<table>` |
+| Object prefix | `s3://<bucket>` | `bronze/filings`, `bronze/xbrl`, `cache/sec` |
+| SEC API | `https://data.sec.gov`, `https://www.sec.gov` | `submissions`, `api/xbrl/companyfacts`, `Archives/edgar/data` |
+
+`payload` is the event as received. Rows older than `LINEAGE_RETENTION_DAYS` (30) are deleted
+by the receiver, at most once an hour.

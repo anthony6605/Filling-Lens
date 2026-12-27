@@ -34,6 +34,10 @@ if [ ! -f "$GEN" ]; then
   } > "$GEN"
   echo "generated passwords in $GEN"
 fi
+# the OpenLineage key (D-054); servers deployed before it get one on their next deploy
+if ! grep -q '^LINEAGE_API_KEY=' "$GEN"; then
+  echo "LINEAGE_API_KEY=$(openssl rand -hex 32)" >> "$GEN"
+fi
 
 # One line per parameter: NAME<TAB>VALUE. Values are written single-quoted, so they may hold
 # spaces (a Gmail app password) but not a single quote, a tab or a newline.

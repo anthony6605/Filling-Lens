@@ -23,6 +23,8 @@ x-app-env: &app-env
   SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:-}
   ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
+  # The API accepts Airflow's OpenLineage events only with this key (D-054).
+  LINEAGE_API_KEY: ${LINEAGE_API_KEY:-change-me-local-only}
 
 # Each image is built by exactly one service (init / airflow-init); the others reuse it.
 x-app-build: &app-build
@@ -53,6 +55,12 @@ x-airflow: &airflow
     AIRFLOW__API_AUTH__JWT_ISSUER: filinglens
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: ${AIRFLOW_ALL_ADMINS:-true}
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # OpenLineage: every task and DAG run is sent to the FilingLens API (D-054).
+    AIRFLOW__OPENLINEAGE__DISABLED: ${OPENLINEAGE_DISABLED:-false}
+    AIRFLOW__OPENLINEAGE__NAMESPACE: filinglens
+    AIRFLOW__OPENLINEAGE__TRANSPORT: >-
+      {"type": "http", "url": "http://api:8020", "endpoint": "api/v1/lineage", "timeout": 5,
+      "auth": {"type": "api_key", "apiKey": "${LINEAGE_API_KEY:-change-me-local-only}"}}
   volumes:
     - ./dags:/opt/airflow/dags:ro
     - airflow-logs:/opt/airflow/logs
