@@ -7,8 +7,8 @@ ingests 10-K, 10-Q and 8-K filings for large US companies straight from SEC EDGA
 questions with cited sources, writes "what changed" reports, and sends alerts.
 
 > **Status: phase 5 (scale).** 50 of the largest S&P 500 companies: the last three 10-Ks and
-> three 10-Qs of each are searchable (48 companies; Wells Fargo and IBM are blocked, see
-> [known limits](#phase-5-what-was-tested)), with risk factors extracted by Claude, a "what
+> three 10-Qs of each are searchable (all 50, including the two whose MD&A sits in an annual
+> report exhibit), with risk factors extracted by Claude, a "what
 > changed" comparison with the year before and a cited report, and XBRL numbers for all 50.
 > A Streamlit dashboard and a full API serve it, and email alerts go out for watchlist filings.
 > A 48-question eval set gates CI. Nothing reaches users without passing Write-Audit-Publish,
@@ -568,6 +568,14 @@ Claude spend in phase 4: $0.015 (the one dashboard question); total so far $1.11
 6. **Parser** (found by the backfill): filings that label items only in a cross-reference index
    (GE, Intel) are cut by page or by running title (D-050); a revenue fact smaller than the
    period's gross profit is no longer picked as revenue (D-049).
+7. **Exhibit 13** (D-052): Wells Fargo's and IBM's 10-Ks only point to the annual report filed
+   as Exhibit 13 ("can be found in the 2025 Annual Report to Shareholders under “Financial
+   Review – Risk Factors”", "Refer to pages 6 through 38"). Download reads each filing's index
+   once and saves its EX-13 documents; `filinglens.parse.references` follows the pointer to the
+   named caption or pages and cuts that text out of the exhibit, and citations link to the
+   exhibit file. The same code reads Wells Fargo's 10-Q, whose Item 2 is only a list of its
+   Financial Review's subsections. `filinglens ingest exhibits` checks filings downloaded
+   earlier.
 
 ### Measured cost and latency (2026-12-27 backfill and evals)
 
@@ -581,6 +589,7 @@ Claude spend in phase 4: $0.015 (the one dashboard question); total so far $1.11
 | What-changed reports, Sonnet, batched | 38 reports | $0.741 | **$0.0195 per report** | batch 1.7 min |
 | **Backfill of 40 companies** | **231 published filings** | **$1.06** | **$0.0046 per filing** | **about 35 min** |
 | Ask (e2e eval, 41 questions, no cache) | 41 answers | $0.437 | **$0.0115 per answer** | p50 4.8 s, p90 6.0 s, max 13.6 s |
+| Exhibit 13 follow-up: 300 filing indexes read, Wells Fargo and IBM (9 filings) staged, extracted live, 2 reports batched | 9 filings | $0.052 | | index 1.8 min, stage 1.3 min |
 
 For comparison, the same work sent live: $0.0051 per 10-K (dev backfill, phase 3) and $0.0391
 per report. Times are wall clock on a MacBook (Apple silicon) with the compose stack.
@@ -595,14 +604,14 @@ per report. Times are wall clock on a MacBook (Apple silicon) with the compose s
 
 Reports: `evals/reports/2026-12-27-e2e.md`, `evals/reports/2026-12-27-retrieval.md`.
 
-In one line: **291 filings (144 10-Ks, 147 10-Qs) of 48 companies searchable, every answer
+In one line: **300 filings (150 10-Ks, 150 10-Qs) of all 50 companies searchable, every answer
 cited and verified on a 41-question set (96% of key facts), $0.0046 per filing to load and
 $0.0115 per answer.**
 
 ## Phase 5: what was tested
 
 **Tested**
-- 311 tests in total (unit + integration), all passing; ruff clean. New in phase 5:
+- 348 tests in total (unit + integration), all passing; ruff clean. New in phase 5:
   - parser: 10-Q items on 8 real 10-Qs (Apple, Microsoft, JPMorgan, J&J, NVIDIA, Exxon, GE,
     Intel) and 9 real 10-Ks (adding GE and Intel, whose items are only in a cross-reference
     index); synthetic page-index and trailing-index filings. The new tests fail on the old
@@ -612,7 +621,14 @@ $0.0115 per answer.**
   - Batch API: plan (dedupe, cached requests dropped, worst-case price), submit, collect after
     a restart, truncated and errored replies not cached, the budget check, and that the batch
     requests are byte-for-byte what extraction sends (against a fake SDK);
-  - evals: the CI gate (a 10-point drop fails, a 4-point drop passes).
+  - evals: the CI gate (a 10-point drop fails, a 4-point drop passes);
+  - Exhibit 13 (D-052): pointer sentences (caption, pages, within the filing, title lists,
+    Intel's page index left alone), captions vs table-of-contents entries, page numbers at the
+    top or bottom of a page, nested items not indexed twice; real Wells Fargo and IBM 10-Ks with
+    their exhibits and Wells Fargo's 10-Q; the EX-13 rows of a real filing index; and a
+    database test from exhibit download through publish to a citation that links to the
+    exhibit. A guard test checks that the 17 other fixture filings parse byte-for-byte as
+    before.
 - CI: the `evals` job runs on GitHub Actions on the fixture corpus (gate passed, 1m14s).
 - On the real data:
   - **the backfill** above: 240 filings downloaded with none rejected; Write-Audit-Publish
@@ -626,16 +642,26 @@ $0.0115 per answer.**
   - Ask on 10-Q text (Microsoft), quarterly numbers (NVIDIA Q2 FY2027) and "what changed"
     (Apple): verified answers, about $0.06;
   - Airflow: `evals_nightly` run with a $0 cap (gate passed, e2e skipped, report written);
-    no DAG import errors.
+    no DAG import errors;
+  - **Exhibit 13 on the real data**: all 300 downloaded filings re-parsed with and without the
+    new code: only Wells Fargo's 10-Qs change when no exhibit is present. 300 filing indexes
+    read (6 filings with an EX-13: Wells Fargo's and IBM's 10-Ks); the 9 blocked filings
+    staged, extracted (28-33 risk factors each) and published with none blocked; 4 new
+    comparisons, 2 reports; dbt 62/62; the retrieval eval unchanged (gate passed). Ask about
+    Wells Fargo's risk factors and IBM's MD&A: both verified, cited from the exhibits, $0.030;
+  - `.env` switched to `FILINGLENS_ENV=full`: Airflow, the API and the UI now serve and poll
+    all 50 companies (`/companies` returns 50, `/changes` 100 comparisons).
 
-Claude spend in phase 5: $1.74 (backfill $1.06, evals $0.44, development runs $0.25); total so
-far $2.85, from `ops.llm_calls`.
+Claude spend in phase 5: $1.82 (backfill $1.06, evals $0.44, Exhibit 13 $0.08, development
+runs $0.25); total so far $2.94, from `ops.llm_calls`.
 
 **Not tested yet, and known limits**
-- **Wells Fargo and IBM 10-Ks are not loaded**: they incorporate MD&A (and Wells Fargo its risk
-  factors) from Exhibit 13, which we don't download (D-051). Their XBRL numbers are loaded, so
-  number questions work; text questions about their 10-Ks find nothing. Wells Fargo's 10-Qs are
-  blocked for the same reason.
+- Wells Fargo's 10-Q Part II, Item 1A (searchable, not required, not extracted) comes from the
+  older running-title fallback and runs from its one-paragraph "Risk Factors" to the end of the
+  document; its Part I, Item 1 (financial statements) is only the table of contents (D-052).
+- Exhibit 13 page cutting is checked on IBM only (numbers at the top of each page); a page
+  range in a report whose numbers sit at the bottom is cut the other way, which the unit tests
+  cover but no real filing does yet.
 - The eval questions are about the 10 dev companies; the 40 new companies are covered by the
   pipeline's audits, not by eval questions with expected answers.
 - The key-fact check matches strings, so an answer that says "General Data Protection

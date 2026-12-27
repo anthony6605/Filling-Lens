@@ -103,7 +103,13 @@ per company and year by category, with new/removed/rewritten counts. The semanti
   (`1A`, `7`). Chunks of a 10-Q carry `fiscal_period` `Q1`-`Q3` (10-K chunks: `FY`), so a
   search can pick one quarter. 10-Qs have no `risk_extractions` / `risk_factors` (D-040).
 - `section.method` is `heading`, or `fallback` for a section found by running title or by page
-  from a cross-reference index (D-050).
+  from a cross-reference index (D-050), or `reference` for an item filled from the caption or
+  pages it incorporates by reference (D-052). `section.source_doc` names the exhibit the text
+  came from (Wells Fargo's and IBM's annual reports, Exhibit 13); NULL means the primary
+  document. Citations link to `coalesce(source_doc, primary_doc)`.
+- `bronze.filing_manifest.exhibit_docs`: file names of the filing's EX-13 documents (empty:
+  none), stored next to the primary document under `bronze/filings/<cik>/<accession>/`;
+  `exhibits_checked_at`: when the filing index was read (NULL: not yet).
 - `ops.llm_batches`: one row per Message Batch: `task`, `n_requests`, `status`
   (`in_progress` → `ended` → `collected`, or `canceled`), `succeeded`, `failed`, `cost_usd`
   (at the batch price), submit/end/collect times.

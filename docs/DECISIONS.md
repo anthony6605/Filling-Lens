@@ -426,10 +426,9 @@ shorter than `min_section_chars` after the usual fallback:
    item's (index) heading, skipping table-of-contents entries, and a section ends where another
    required section starts (Intel's MD&A is followed by its risk factors).
 Both count as `method = 'fallback'`. Wells Fargo and IBM, which incorporate MD&A (and for Wells
-Fargo, risk factors) from the annual report filed as Exhibit 13, are not handled: their 10-Ks
-are blocked by the audit (D-051).
+Fargo, risk factors) from the annual report filed as Exhibit 13, are handled by D-052.
 
-## D-051: Exhibit 13 (annual report incorporated by reference) is not supported yet (phase 5)
+## D-051: Exhibit 13 (annual report incorporated by reference) is not supported yet (phase 5; superseded by D-052)
 Wells Fargo's 10-K incorporates its risk factors and MD&A ("Financial Review") from the annual
 report filed as Exhibit 13, and IBM's incorporates its MD&A ("pages 6 through 38 of IBM's 2025
 Annual Report"). We download only the primary document, so both fail the audit (Item 7, and for
@@ -438,3 +437,40 @@ likewise. Their XBRL numbers are loaded, so number questions about them work. Su
 means downloading the exhibit from the filing index and resolving each "incorporated by
 reference" sentence (a quoted heading, or a page range) to the exhibit's text; it is left as
 follow-up work rather than a per-company patch. 48 of the 50 companies have their 10-Ks loaded.
+
+## D-052: Items incorporated by reference are filled from the text they name (phase 5)
+Supersedes D-051. Wells Fargo's and IBM's 10-Ks keep MD&A (and Wells Fargo its risk factors) in
+the annual report filed as Exhibit 13, and Wells Fargo's 10-Q Item 2 only lists its Financial
+Review's subsection titles.
+- **Download**: after a filing's primary document, its index page
+  (`<accession>-index.htm`, one request, cached for good) is read once
+  (`exhibits_checked_at`); its EX-13 documents (any `EX-13.n`) are saved next to the primary
+  document and listed in `bronze.filing_manifest.exhibit_docs`. A failed filing that gains an
+  exhibit is queued for staging again. `filinglens ingest exhibits` does this for filings
+  downloaded earlier; the first run read 300 indexes (108 s) and found 6 filings with an EX-13
+  (Wells Fargo's and IBM's three 10-Ks each).
+- **Parse** (`filinglens.parse.references`): a searchable or required item shorter than
+  `min_section_chars` is a pointer if it is a list of titles, or a short text (at most 600
+  characters) that incorporates or refers to captions in quotes or pages. A pointer that names an
+  "Annual Report to Shareholders/Stockholders" or Exhibit 13 is resolved in the exhibit; one
+  within the filing only for the items the splitter would otherwise guess by running title (1A
+  and 7; I-2 and II-1A), so "Item 3: see Note 12" in other companies' filings stays as filed.
+  Captions ("Financial Review – Risk Factors") are whole-line headings, parent first; of the
+  lines that match, the one followed by the most text wins, so table-of-contents entries lose.
+  A span ends at the next heading that is another item's title (the Financial Review ends where
+  "Risk Factors" begins), a caption another item cites on its own, or, for a subsection, the
+  entry after it in the table of contents. Pages come from page-number lines that count up one
+  at a time (kept by `html_to_text(keep_page_numbers=True)`); whether a number heads or ends its
+  page is decided by captions given with a page (IBM's "Market Risk", page 37: numbers head
+  IBM's pages), else it ends the page. When several items resolve in one document, a larger span
+  loses the smaller ones' text, so nothing is indexed twice.
+- These sections have `method = 'reference'` and `source_doc` = the exhibit's file name, no
+  anchor; search hits, Ask evidence and what-changed reports link to that file.
+- Checked against all 300 downloaded filings: with no exhibit, only Wells Fargo's three 10-Qs
+  parse differently (Item 2 from 290 characters to 173-191k); every other filing's sections are
+  byte-for-byte the same (also a unit test over the 17 fixture filings).
+- Not changed: Wells Fargo's 10-Q Part II Item 1A comes from the existing running-title
+  fallback, which runs from its one-paragraph "Risk Factors" to the end of the document.
+  Ending that fallback at "Controls and Procedures" would fix it but shortens Intel's and
+  Morgan Stanley's; the item is searchable, not required, and not extracted.
+
