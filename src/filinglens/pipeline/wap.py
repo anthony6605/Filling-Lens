@@ -135,10 +135,11 @@ _PUBLISH_SQL = [
     "DELETE FROM silver.filing_sections WHERE accession_no = %(acc)s",  # chunks cascade
     """
     INSERT INTO silver.filing_sections (section_id, accession_no, cik, form, fiscal_year,
-        fiscal_period, item, title, text, char_count, text_hash, method, char_start, anchor)
+        fiscal_period, item, title, text, char_count, text_hash, method, char_start, anchor,
+        source_doc)
     OVERRIDING SYSTEM VALUE
     SELECT section_id, accession_no, cik, form, fiscal_year, fiscal_period, item, title, text,
-           char_count, text_hash, method, char_start, anchor
+           char_count, text_hash, method, char_start, anchor, source_doc
     FROM audit.filing_sections WHERE accession_no = %(acc)s
     """,
     """

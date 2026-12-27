@@ -62,7 +62,11 @@ def _run_step(step: str, reprocess: bool = False) -> int:
         else:
             from filinglens.edgar.client import EdgarClient
 
-            fn = {"list": ingest.list_filings, "download": ingest.download_filings}[step]
+            fn = {
+                "list": ingest.list_filings,
+                "download": ingest.download_filings,
+                "exhibits": ingest.download_exhibits,
+            }[step]
             result = fn(conn, EdgarClient())
         ingest.record_run(conn, "cli", step, None, result, status=status)
     print(
@@ -299,7 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ingest = sub.add_parser("ingest", help="run pipeline steps without Airflow")
-    ingest.add_argument("step", choices=[*INGEST_STEPS, "process", "all"],
+    ingest.add_argument("step", choices=[*INGEST_STEPS, "exhibits", "process", "all"],
                         help="process = stage + extract + publish")  # fmt: skip
     ingest.add_argument("--reprocess", action="store_true", help="re-stage published filings")
     ingest.set_defaults(func=_cmd_ingest)

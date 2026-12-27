@@ -66,7 +66,8 @@ def _section_meta(conn: psycopg.Connection, accession_no: str) -> dict[str, dict
     return {
         r["item"]: dict(r)
         for r in conn.execute(
-            "SELECT s.item, s.title, s.anchor, s.cik, m.primary_doc FROM silver.filing_sections s"
+            "SELECT s.item, s.title, s.anchor, s.cik,"
+            " coalesce(s.source_doc, m.primary_doc) AS primary_doc FROM silver.filing_sections s"
             " JOIN bronze.filing_manifest m USING (accession_no) WHERE s.accession_no = %s",
             (accession_no,),
         )

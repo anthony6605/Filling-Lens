@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 
 from filinglens.config import load_predecessor_ciks, load_tickers, load_yaml
 from filinglens.edgar.client import EdgarClient
+from filinglens.edgar.exhibits import fetch_annual_report_docs
 from filinglens.edgar.submissions import (
     Filing,
     Submissions,
@@ -29,6 +30,7 @@ from filinglens.edgar.submissions import (
 from filinglens.embed.embedder import Embedder
 from filinglens.parse.chunking import chunk_text, clean_text, repeated_noise_lines
 from filinglens.parse.html_to_text import find_item_anchors, find_item_anchors_10q, html_to_text
+from filinglens.parse.references import Document
 from filinglens.parse.sections import item_label, split_filing
 from filinglens.storage.object_store import ObjectStore
 
@@ -191,8 +193,9 @@ ORDER BY filed_at
 """
 
 
-def bronze_key(f: Filing) -> str:
-    return f"bronze/filings/{f.cik}/{f.accession_no}/{f.primary_doc}"
+def bronze_key(f: Filing, doc: str | None = None) -> str:
+    """Object key of a filing's primary document, or of another document of it (`doc`)."""
+    return f"bronze/filings/{f.cik}/{f.accession_no}/{doc or f.primary_doc}"
 
 
 def _download_params(cfg: dict) -> dict:
@@ -245,15 +248,59 @@ def download_filings(conn: psycopg.Connection, client: EdgarClient) -> StepResul
             (key, got.sha256, got.fetched_at, f.accession_no),
         )
         result.rows_out += 1
+    exhibits = download_exhibits(conn, client)
+    result.detail["annual_report_exhibits"] = exhibits.rows_out
+    return result
+
+
+_TO_CHECK_EXHIBITS = """
+SELECT accession_no, cik, form, filed_at, report_date, primary_doc, status
+FROM bronze.filing_manifest
+WHERE exhibits_checked_at IS NULL AND object_key IS NOT NULL AND form = ANY(%(forms)s)
+ORDER BY filed_at
+"""
+
+
+def download_exhibits(conn: psycopg.Connection, client: EdgarClient) -> StepResult:
+    """Read the index of every downloaded filing not checked yet (one request each, cached),
+    and download its annual report exhibits (EX-13) next to the primary document. A filing
+    that failed and now has an exhibit is queued for staging again ('downloaded')."""
+    rows = conn.execute(
+        _TO_CHECK_EXHIBITS, {"forms": pipeline_config()["download_forms"]}
+    ).fetchall()
+    result = StepResult(rows_in=len(rows))
+    for r in rows:
+        f = Filing(
+            r["accession_no"], r["cik"], r["form"], r["filed_at"], r["report_date"],
+            r["primary_doc"],
+        )  # fmt: skip
+        try:
+            docs = [d for d in fetch_annual_report_docs(client, f) if d != f.primary_doc]
+            for doc in docs:
+                client.fetch(f.document_url.rsplit("/", 1)[0] + "/" + doc, key=bronze_key(f, doc))
+        except Exception:  # the index is read again on the next run
+            log.exception("could not read the exhibits of %s", f.accession_no)
+            result.rows_rejected += 1
+            continue
+        requeue = bool(docs) and r["status"] == "failed"
+        conn.execute(
+            "UPDATE bronze.filing_manifest SET exhibit_docs=%s, exhibits_checked_at=now(),"
+            " status = CASE WHEN %s THEN 'downloaded' ELSE status END, updated_at=now()"
+            " WHERE accession_no=%s",
+            (docs, requeue, f.accession_no),
+        )
+        if docs:
+            result.rows_out += 1
+            log.info("%s: annual report exhibit %s", f.accession_no, ", ".join(docs))
     return result
 
 
 # ----------------------------------------------------------------------------- stage (write)
 _INSERT_SECTION = """
 INSERT INTO audit.filing_sections (accession_no, cik, form, fiscal_year, fiscal_period, item,
-    title, text, char_count, text_hash, method, char_start, anchor)
+    title, text, char_count, text_hash, method, char_start, anchor, source_doc)
 VALUES (%(acc)s, %(cik)s, %(form)s, %(fy)s, %(fp)s, %(item)s, %(title)s, %(text)s, %(n)s,
-    %(hash)s, %(method)s, %(start)s, %(anchor)s)
+    %(hash)s, %(method)s, %(start)s, %(anchor)s, %(source)s)
 RETURNING section_id
 """
 _INSERT_CHUNK = """
@@ -319,9 +366,21 @@ def stage_filing(
     text = html_to_text(raw)
     form = row["form"]
     anchors = find_item_anchors_10q(raw) if is_quarterly(form) else find_item_anchors(raw)
-    sections = split_filing(form, text, min_chars=int(cfg["min_section_chars"]))
-    noise = repeated_noise_lines(text)
-    cleaned = {k: clean_text(s.text, noise) for k, s in sections.items()}
+    prefix = row["object_key"].rsplit("/", 1)[0]
+    exhibits = [
+        Document(html_to_text(store.get(f"{prefix}/{doc}"), keep_page_numbers=True), doc)
+        for doc in row.get("exhibit_docs") or []
+    ]
+    sections = split_filing(
+        form,
+        text,
+        min_chars=int(cfg["min_section_chars"]),
+        pointer_items=sorted(embed_items(cfg, form) | set(required_items(cfg, form))),
+        exhibits=exhibits,
+    )
+    noise = {None: repeated_noise_lines(text)}
+    noise |= {d.name: repeated_noise_lines(d.text) for d in exhibits}
+    cleaned = {k: clean_text(s.text, noise[s.source]) for k, s in sections.items()}
 
     fy, fp = fiscal_period_of(
         conn, row["cik"], form, row["report_date"], company["fiscal_year_end"]
@@ -349,7 +408,9 @@ def stage_filing(
                     "hash": sec.text_hash,
                     "method": sec.method,
                     "start": sec.char_start,
-                    "anchor": anchors.get(item),
+                    # anchors are the primary document's; an exhibit section links to the file
+                    "anchor": anchors.get(item) if sec.source is None else None,
+                    "source": sec.source,
                 },
             ).fetchone()["section_id"]
             n_sections += 1

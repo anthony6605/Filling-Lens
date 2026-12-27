@@ -18,7 +18,8 @@ from filinglens.embed.embedder import Embedder
 
 _SEARCH_SQL = """
 SELECT k.chunk_id, k.text, k.item, k.fiscal_year, k.fiscal_period, k.form, k.accession_no, k.cik,
-       s.title AS section_title, s.anchor, m.primary_doc,
+       s.title AS section_title, s.anchor,
+       coalesce(s.source_doc, m.primary_doc) AS primary_doc,
        1 - (k.embedding <=> %(q)s::vector) AS score
 FROM silver.chunks k
 JOIN silver.filing_sections s USING (section_id)

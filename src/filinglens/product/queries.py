@@ -194,7 +194,8 @@ ORDER BY p.ordinal NULLS LAST, p.risk_id
 """
 
 _EVIDENCE_SQL = """
-SELECT k.chunk_id, k.item, s.anchor, s.title AS section_title, m.primary_doc, m.cik,
+SELECT k.chunk_id, k.item, s.anchor, s.title AS section_title,
+       coalesce(s.source_doc, m.primary_doc) AS primary_doc, m.cik,
        k.accession_no
 FROM silver.chunks k
 JOIN silver.filing_sections s USING (section_id)
