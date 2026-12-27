@@ -13,6 +13,7 @@ from streamlit.testing.v1 import AppTest
 import filinglens.product.ui as ui
 
 FIX = Path(__file__).parents[1] / "fixtures" / "api" / "responses.json.gz"
+LINEAGE = Path(__file__).parents[1] / "fixtures" / "api" / "lineage.json"  # live stack, phase 6
 DASHBOARD = str(Path(__file__).parents[2] / "app" / "dashboard.py")
 ANSWER_ID = "5f0c1d1e-0000-4000-8000-000000000001"
 ASK_RESPONSE = {
@@ -48,7 +49,7 @@ ASK_RESPONSE = {
 class FakeApi:
     """Serves the recorded responses; records POSTs."""
 
-    responses = json.loads(gzip.decompress(FIX.read_bytes()))
+    responses = json.loads(gzip.decompress(FIX.read_bytes())) | json.loads(LINEAGE.read_text())
     posts: ClassVar[list] = []
 
     def __init__(self, *_, **__):
@@ -147,3 +148,24 @@ def test_empty_question_is_not_sent(app):
     app.button[0].click().run()
     assert FakeApi.posts == []
     assert any("Type a question" in w.value for w in app.warning)
+
+
+def test_lineage_tab_draws_the_graph_and_lists_tasks(app):
+    assert any("digraph lineage" in g.proto.spec for g in app.get("graphviz_chart"))
+    tasks = next(df.value for df in app.dataframe if "Task" in df.value.columns)
+    assert set(tasks["Task"]) == {
+        "alerts.send", "dbt_wap.build_audit_publish", "filinglens_healthcheck.check"
+    }  # fmt: skip
+    assert set(tasks["Latest run"]) == {"succeeded"}
+    dbt = tasks[tasks["Task"] == "dbt_wap.build_audit_publish"].iloc[0]
+    assert (dbt["Reads"], dbt["Writes"]) == (10, 9)
+
+
+def test_lineage_tab_narrows_to_one_dataset(app):
+    mart = "postgres://postgres:5432/filinglens.gold.mart_filing_changes"
+    app.selectbox(key="lineage-dataset").set_value(mart).run()
+    assert not app.exception
+    tasks = next(df.value for df in app.dataframe if "Task" in df.value.columns)
+    assert set(tasks["Task"]) == {"alerts.send", "dbt_wap.build_audit_publish"}
+    spec = next(g.proto.spec for g in app.get("graphviz_chart"))
+    assert "penwidth=2.5" in spec  # the picked dataset is highlighted

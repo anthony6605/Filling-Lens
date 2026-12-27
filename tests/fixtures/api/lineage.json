@@ -1,0 +1,305 @@
+{
+ "/lineage": {
+  "jobs": [
+   {
+    "name": "alerts.send",
+    "dag": "alerts",
+    "state": "COMPLETE",
+    "last_event_at": "2026-12-27T15:02:06.336901Z",
+    "last_success_at": "2026-12-27T15:02:06.336901Z",
+    "runs": 1,
+    "inputs": [
+     "postgres://postgres:5432/filinglens.bronze.filing_manifest",
+     "postgres://postgres:5432/filinglens.gold.mart_filing_changes",
+     "postgres://postgres:5432/filinglens.silver.companies"
+    ],
+    "outputs": [
+     "postgres://postgres:5432/filinglens.ops.alerts"
+    ]
+   },
+   {
+    "name": "dbt_wap.build_audit_publish",
+    "dag": "dbt_wap",
+    "state": "COMPLETE",
+    "last_event_at": "2026-12-27T15:02:17.939071Z",
+    "last_success_at": "2026-12-27T15:02:17.939071Z",
+    "runs": 1,
+    "inputs": [
+     "postgres://postgres:5432/filinglens.bronze.filing_manifest",
+     "postgres://postgres:5432/filinglens.ref.fiscal_calendar",
+     "postgres://postgres:5432/filinglens.silver.change_reports",
+     "postgres://postgres:5432/filinglens.silver.companies",
+     "postgres://postgres:5432/filinglens.silver.filing_changes",
+     "postgres://postgres:5432/filinglens.silver.financial_facts",
+     "postgres://postgres:5432/filinglens.silver.number_moves",
+     "postgres://postgres:5432/filinglens.silver.risk_changes",
+     "postgres://postgres:5432/filinglens.silver.risk_factors",
+     "postgres://postgres:5432/filinglens.silver.section_changes"
+    ],
+    "outputs": [
+     "postgres://postgres:5432/filinglens.gold.fct_financials",
+     "postgres://postgres:5432/filinglens.gold.fct_financials_annual",
+     "postgres://postgres:5432/filinglens.gold.fct_risk_profile",
+     "postgres://postgres:5432/filinglens.gold.mart_company_snapshot",
+     "postgres://postgres:5432/filinglens.gold.mart_filing_changes",
+     "postgres://postgres:5432/filinglens.gold.metricflow_time_spine",
+     "postgres://postgres:5432/filinglens.ref.company",
+     "postgres://postgres:5432/filinglens.ref.company_snapshot",
+     "postgres://postgres:5432/filinglens.ref.concept_map"
+    ]
+   },
+   {
+    "name": "filinglens_healthcheck.check",
+    "dag": "filinglens_healthcheck",
+    "state": "COMPLETE",
+    "last_event_at": "2026-12-27T15:02:31.192260Z",
+    "last_success_at": "2026-12-27T15:02:31.192260Z",
+    "runs": 1,
+    "inputs": [],
+    "outputs": []
+   }
+  ],
+  "datasets": [
+   {
+    "id": "postgres://postgres:5432/filinglens.bronze.filing_manifest",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.bronze.filing_manifest",
+    "label": "bronze.filing_manifest",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.silver.companies",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.silver.companies",
+    "label": "silver.companies",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.gold.mart_filing_changes",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.gold.mart_filing_changes",
+    "label": "gold.mart_filing_changes",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.ops.alerts",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.ops.alerts",
+    "label": "ops.alerts",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.ref.fiscal_calendar",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.ref.fiscal_calendar",
+    "label": "ref.fiscal_calendar",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.silver.change_reports",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.silver.change_reports",
+    "label": "silver.change_reports",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.silver.filing_changes",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.silver.filing_changes",
+    "label": "silver.filing_changes",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.silver.financial_facts",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.silver.financial_facts",
+    "label": "silver.financial_facts",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.silver.number_moves",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.silver.number_moves",
+    "label": "silver.number_moves",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.silver.risk_changes",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.silver.risk_changes",
+    "label": "silver.risk_changes",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.silver.risk_factors",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.silver.risk_factors",
+    "label": "silver.risk_factors",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.silver.section_changes",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.silver.section_changes",
+    "label": "silver.section_changes",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.gold.fct_financials",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.gold.fct_financials",
+    "label": "gold.fct_financials",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.gold.fct_financials_annual",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.gold.fct_financials_annual",
+    "label": "gold.fct_financials_annual",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.gold.fct_risk_profile",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.gold.fct_risk_profile",
+    "label": "gold.fct_risk_profile",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.gold.mart_company_snapshot",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.gold.mart_company_snapshot",
+    "label": "gold.mart_company_snapshot",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.gold.metricflow_time_spine",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.gold.metricflow_time_spine",
+    "label": "gold.metricflow_time_spine",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.ref.company",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.ref.company",
+    "label": "ref.company",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.ref.company_snapshot",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.ref.company_snapshot",
+    "label": "ref.company_snapshot",
+    "kind": "table"
+   },
+   {
+    "id": "postgres://postgres:5432/filinglens.ref.concept_map",
+    "namespace": "postgres://postgres:5432",
+    "name": "filinglens.ref.concept_map",
+    "label": "ref.concept_map",
+    "kind": "table"
+   }
+  ],
+  "edges": [
+   {
+    "from": "postgres://postgres:5432/filinglens.bronze.filing_manifest",
+    "to": "alerts.send"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.gold.mart_filing_changes",
+    "to": "alerts.send"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.silver.companies",
+    "to": "alerts.send"
+   },
+   {
+    "from": "alerts.send",
+    "to": "postgres://postgres:5432/filinglens.ops.alerts"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.bronze.filing_manifest",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.ref.fiscal_calendar",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.silver.change_reports",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.silver.companies",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.silver.filing_changes",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.silver.financial_facts",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.silver.number_moves",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.silver.risk_changes",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.silver.risk_factors",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "postgres://postgres:5432/filinglens.silver.section_changes",
+    "to": "dbt_wap.build_audit_publish"
+   },
+   {
+    "from": "dbt_wap.build_audit_publish",
+    "to": "postgres://postgres:5432/filinglens.gold.fct_financials"
+   },
+   {
+    "from": "dbt_wap.build_audit_publish",
+    "to": "postgres://postgres:5432/filinglens.gold.fct_financials_annual"
+   },
+   {
+    "from": "dbt_wap.build_audit_publish",
+    "to": "postgres://postgres:5432/filinglens.gold.fct_risk_profile"
+   },
+   {
+    "from": "dbt_wap.build_audit_publish",
+    "to": "postgres://postgres:5432/filinglens.gold.mart_company_snapshot"
+   },
+   {
+    "from": "dbt_wap.build_audit_publish",
+    "to": "postgres://postgres:5432/filinglens.gold.mart_filing_changes"
+   },
+   {
+    "from": "dbt_wap.build_audit_publish",
+    "to": "postgres://postgres:5432/filinglens.gold.metricflow_time_spine"
+   },
+   {
+    "from": "dbt_wap.build_audit_publish",
+    "to": "postgres://postgres:5432/filinglens.ref.company"
+   },
+   {
+    "from": "dbt_wap.build_audit_publish",
+    "to": "postgres://postgres:5432/filinglens.ref.company_snapshot"
+   },
+   {
+    "from": "dbt_wap.build_audit_publish",
+    "to": "postgres://postgres:5432/filinglens.ref.concept_map"
+   }
+  ]
+ },
+ "/lineage?format=dot": {
+  "dot": "digraph lineage {\n  rankdir=LR; nodesep=0.25; ranksep=0.6;\n  node [fontname=\"Helvetica\", fontsize=10];\n  \"postgres://postgres:5432/filinglens.bronze.filing_manifest\" [label=\"bronze.filing_manifest\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.companies\" [label=\"silver.companies\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.mart_filing_changes\" [label=\"gold.mart_filing_changes\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ops.alerts\" [label=\"ops.alerts\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ref.fiscal_calendar\" [label=\"ref.fiscal_calendar\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.change_reports\" [label=\"silver.change_reports\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.filing_changes\" [label=\"silver.filing_changes\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.financial_facts\" [label=\"silver.financial_facts\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.number_moves\" [label=\"silver.number_moves\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.risk_changes\" [label=\"silver.risk_changes\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.risk_factors\" [label=\"silver.risk_factors\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.section_changes\" [label=\"silver.section_changes\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.fct_financials\" [label=\"gold.fct_financials\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.fct_financials_annual\" [label=\"gold.fct_financials_annual\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.fct_risk_profile\" [label=\"gold.fct_risk_profile\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.mart_company_snapshot\" [label=\"gold.mart_company_snapshot\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.metricflow_time_spine\" [label=\"gold.metricflow_time_spine\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ref.company\" [label=\"ref.company\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ref.company_snapshot\" [label=\"ref.company_snapshot\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ref.concept_map\" [label=\"ref.concept_map\", shape=cylinder];\n  \"alerts.send\" [shape=box, style=\"rounded,filled\", fillcolor=\"#d9f2e3\"];\n  \"dbt_wap.build_audit_publish\" [shape=box, style=\"rounded,filled\", fillcolor=\"#d9f2e3\"];\n  \"filinglens_healthcheck.check\" [shape=box, style=\"rounded,filled\", fillcolor=\"#d9f2e3\"];\n  \"postgres://postgres:5432/filinglens.bronze.filing_manifest\" -> \"alerts.send\";\n  \"postgres://postgres:5432/filinglens.gold.mart_filing_changes\" -> \"alerts.send\";\n  \"postgres://postgres:5432/filinglens.silver.companies\" -> \"alerts.send\";\n  \"alerts.send\" -> \"postgres://postgres:5432/filinglens.ops.alerts\";\n  \"postgres://postgres:5432/filinglens.bronze.filing_manifest\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.ref.fiscal_calendar\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.change_reports\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.companies\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.filing_changes\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.financial_facts\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.number_moves\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.risk_changes\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.risk_factors\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.section_changes\" -> \"dbt_wap.build_audit_publish\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.fct_financials\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.fct_financials_annual\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.fct_risk_profile\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.mart_company_snapshot\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.mart_filing_changes\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.metricflow_time_spine\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.ref.company\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.ref.company_snapshot\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.ref.concept_map\";\n}"
+ },
+ "/lineage?dataset=postgres://postgres:5432/filinglens.gold.mart_filing_changes&format=dot": {
+  "dot": "digraph lineage {\n  rankdir=LR; nodesep=0.25; ranksep=0.6;\n  node [fontname=\"Helvetica\", fontsize=10];\n  \"postgres://postgres:5432/filinglens.bronze.filing_manifest\" [label=\"bronze.filing_manifest\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.fct_financials\" [label=\"gold.fct_financials\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.fct_financials_annual\" [label=\"gold.fct_financials_annual\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.fct_risk_profile\" [label=\"gold.fct_risk_profile\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.mart_company_snapshot\" [label=\"gold.mart_company_snapshot\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.gold.mart_filing_changes\" [label=\"gold.mart_filing_changes\", shape=cylinder, penwidth=2.5, color=\"#1f6feb\"];\n  \"postgres://postgres:5432/filinglens.gold.metricflow_time_spine\" [label=\"gold.metricflow_time_spine\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ops.alerts\" [label=\"ops.alerts\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ref.company\" [label=\"ref.company\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ref.company_snapshot\" [label=\"ref.company_snapshot\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ref.concept_map\" [label=\"ref.concept_map\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.ref.fiscal_calendar\" [label=\"ref.fiscal_calendar\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.change_reports\" [label=\"silver.change_reports\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.companies\" [label=\"silver.companies\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.filing_changes\" [label=\"silver.filing_changes\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.financial_facts\" [label=\"silver.financial_facts\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.number_moves\" [label=\"silver.number_moves\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.risk_changes\" [label=\"silver.risk_changes\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.risk_factors\" [label=\"silver.risk_factors\", shape=cylinder];\n  \"postgres://postgres:5432/filinglens.silver.section_changes\" [label=\"silver.section_changes\", shape=cylinder];\n  \"alerts.send\" [shape=box, style=\"rounded,filled\", fillcolor=\"#d9f2e3\"];\n  \"dbt_wap.build_audit_publish\" [shape=box, style=\"rounded,filled\", fillcolor=\"#d9f2e3\"];\n  \"postgres://postgres:5432/filinglens.bronze.filing_manifest\" -> \"alerts.send\";\n  \"postgres://postgres:5432/filinglens.gold.mart_filing_changes\" -> \"alerts.send\";\n  \"postgres://postgres:5432/filinglens.silver.companies\" -> \"alerts.send\";\n  \"alerts.send\" -> \"postgres://postgres:5432/filinglens.ops.alerts\";\n  \"postgres://postgres:5432/filinglens.bronze.filing_manifest\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.ref.fiscal_calendar\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.change_reports\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.companies\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.filing_changes\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.financial_facts\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.number_moves\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.risk_changes\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.risk_factors\" -> \"dbt_wap.build_audit_publish\";\n  \"postgres://postgres:5432/filinglens.silver.section_changes\" -> \"dbt_wap.build_audit_publish\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.fct_financials\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.fct_financials_annual\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.fct_risk_profile\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.mart_company_snapshot\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.mart_filing_changes\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.gold.metricflow_time_spine\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.ref.company\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.ref.company_snapshot\";\n  \"dbt_wap.build_audit_publish\" -> \"postgres://postgres:5432/filinglens.ref.concept_map\";\n}"
+ }
+}
