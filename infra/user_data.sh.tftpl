@@ -1,0 +1,71 @@
+#!/bin/bash
+# Runs once, as root, on the first boot. Log: /var/log/cloud-init-output.log
+# Installs Docker and the AWS CLI, then deploys the current release if one was uploaded
+# (`make cloud-deploy` uploads one and runs /usr/local/bin/filinglens-deploy later).
+set -euo pipefail
+
+# --- Docker Engine and Compose from Docker's own repository (Compose 2.24+ for !override)
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl openssl
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+# shellcheck source=/dev/null
+. /etc/os-release
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" \
+  > /etc/apt/sources.list.d/docker.list
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io \
+  docker-buildx-plugin docker-compose-plugin
+systemctl enable --now docker
+snap install aws-cli --classic
+export PATH=/snap/bin:$PATH
+
+# --- 4 GB of swap for image builds and embedding peaks on an 8 GB server
+if [ ! -f /swapfile ]; then
+  fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+# --- where the release, data and settings live
+mkdir -p /opt/filinglens/releases /opt/filinglens/data
+chmod 700 /opt/filinglens/data
+cat > /etc/filinglens.conf <<CONF
+FILINGLENS_BUCKET=${bucket}
+AWS_REGION=${region}
+AWS_DEFAULT_REGION=${region}
+FILINGLENS_ENV=${filinglens_env}
+CONF
+
+# Downloads releases/current from the bucket, unpacks it once and runs its deploy script.
+cat > /usr/local/bin/filinglens-deploy <<'DEPLOY'
+#!/bin/bash
+set -euo pipefail
+# shellcheck source=/dev/null
+. /etc/filinglens.conf
+export PATH=/snap/bin:$PATH
+SHA=$(aws s3 cp "s3://$FILINGLENS_BUCKET/releases/current" -)
+DIR=/opt/filinglens/releases/$SHA
+if [ ! -d "$DIR" ]; then
+  rm -rf "$DIR.tmp" && mkdir -p "$DIR.tmp"
+  aws s3 cp "s3://$FILINGLENS_BUCKET/releases/$SHA.tar.gz" - | tar -xz -C "$DIR.tmp"
+  mv "$DIR.tmp" "$DIR"
+fi
+ln -sfn "$DIR" /opt/filinglens/app
+echo "release $SHA"
+exec bash /opt/filinglens/app/infra/server/deploy.sh
+DEPLOY
+chmod 755 /usr/local/bin/filinglens-deploy
+
+# Nightly database backup to s3://<bucket>/backups/ (kept by the bucket's lifecycle rule).
+cat > /etc/cron.d/filinglens-backup <<'CRON'
+SHELL=/bin/bash
+PATH=/snap/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+15 5 * * * root [ -x /opt/filinglens/app/infra/server/backup.sh ] && /opt/filinglens/app/infra/server/backup.sh >> /var/log/filinglens-backup.log 2>&1
+CRON
+
+if aws s3api head-object --bucket "${bucket}" --key releases/current >/dev/null 2>&1; then
+  /usr/local/bin/filinglens-deploy
+else
+  echo "No release yet: run 'make cloud-deploy' from your machine."
+fi

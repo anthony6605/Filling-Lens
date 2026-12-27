@@ -29,3 +29,10 @@ transform/logs/
 .DS_Store
 .idea/
 .vscode/
+
+# Terraform (phase 6): state and local variables never go to git; the lock file does
+infra/.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+infra/terraform.tfvars
