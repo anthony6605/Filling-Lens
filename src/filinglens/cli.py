@@ -285,6 +285,56 @@ def _cmd_config_show(_: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_cloud(args: argparse.Namespace) -> int:
+    """Phase 6 helpers, run from the owner's machine with the owner's AWS credentials."""
+    import boto3
+
+    from filinglens import cloud
+
+    region = args.region
+    if args.cloud_command == "secrets":
+        names = cloud.push_secrets(boto3.client("ssm", region_name=region), get_settings())
+        print(f"wrote {len(names)} SecureString parameters: {', '.join(names)}")
+        return 0
+    if args.cloud_command == "seed":
+        from pathlib import Path
+
+        from filinglens.storage.object_store import s3_client
+
+        settings = get_settings()
+        dst = boto3.client("s3", region_name=region)
+        res = cloud.mirror_bucket(
+            s3_client(settings), settings.s3_bucket, dst, args.bucket, progress=print
+        )
+        print(f"objects: {res.copied} copied ({res.bytes_copied / 1e6:.1f} MB),"
+              f" {res.skipped} already there")  # fmt: skip
+        if args.dump:
+            size = cloud.upload_seed_dump(dst, args.bucket, Path(args.dump))
+            print(f"database dump: {size / 1e6:.1f} MB -> s3://{args.bucket}/{cloud.SEED_DUMP_KEY}")
+        return 0
+    if args.cloud_command == "release":
+        sha, archive = cloud.git_archive(args.ref)
+        key = cloud.upload_release(boto3.client("s3", region_name=region), args.bucket, sha,
+                                   archive)  # fmt: skip
+        print(f"release {sha}: s3://{args.bucket}/{key} ({len(archive) / 1e6:.1f} MB)")
+        return 0
+    if args.cloud_command == "deploy":
+        out = cloud.deploy(boto3.client("ssm", region_name=region), args.instance)
+        print(out["stdout"][-4000:])
+        if out["stderr"].strip():
+            print(out["stderr"][-2000:], file=sys.stderr)
+        print(f"deploy: {out['status']}")
+        return 0 if out["status"] == "Success" else 1
+    ec2 = boto3.client("ec2", region_name=region)
+    if args.cloud_command == "start":
+        ec2.start_instances(InstanceIds=[args.instance])
+    elif args.cloud_command == "stop":
+        ec2.stop_instances(InstanceIds=[args.instance])
+    inst = ec2.describe_instances(InstanceIds=[args.instance])["Reservations"][0]["Instances"][0]
+    print(f"{args.instance}: {inst['State']['Name']} ({inst['InstanceType']})")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="filinglens")
     parser.add_argument("--version", action="version", version=__version__)
@@ -365,6 +415,29 @@ def build_parser() -> argparse.ArgumentParser:
     lst = alerts_sub.add_parser("list", help="show recent alerts")
     lst.add_argument("--limit", type=int, default=20)
     lst.set_defaults(func=_cmd_alerts)
+
+    cloud = sub.add_parser("cloud", help="phase 6: the AWS server (see infra/)")
+    cloud_sub = cloud.add_subparsers(dest="cloud_command", required=True)
+    for name, text in [
+        ("secrets", "copy the secrets in .env to SSM Parameter Store (SecureString)"),
+        ("seed", "copy local objects (and a database dump) to the server's bucket"),
+        ("release", "upload a git archive of a commit to the server's bucket"),
+        ("deploy", "run the deploy script on the server through SSM and wait"),
+        ("start", "start the server"),
+        ("stop", "stop the server (the disk is kept; compute stops billing)"),
+        ("status", "show the server's state"),
+    ]:
+        p = cloud_sub.add_parser(name, help=text)
+        p.add_argument("--region", required=True)
+        if name in ("seed", "release"):
+            p.add_argument("--bucket", required=True)
+        if name in ("deploy", "start", "stop", "status"):
+            p.add_argument("--instance", required=True)
+        if name == "seed":
+            p.add_argument("--dump", help="pg_dump -Fc file to restore on an empty server")
+        if name == "release":
+            p.add_argument("--ref", default="HEAD")
+        p.set_defaults(func=_cmd_cloud)
 
     config = sub.add_parser("config").add_subparsers(dest="config_command", required=True)
     config.add_parser("show", help="print settings (secrets masked)").set_defaults(
