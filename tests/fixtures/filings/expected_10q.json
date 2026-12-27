@@ -193,5 +193,56 @@
       "II-5",
       "II-6"
     ]
+  },
+  "GE": {
+    "accession_no": "0000040545-26-000064",
+    "report_date": "2026-09-30",
+    "fiscal_year": 2026,
+    "fiscal_period": "Q3",
+    "source": "https://www.sec.gov/Archives/edgar/data/40545/000004054526000064/ge-20260930.htm",
+    "items": [
+      "I-1",
+      "I-2",
+      "I-4",
+      "II-6"
+    ],
+    "item_i2_method": "fallback",
+    "item_i2_min_chars": 50000,
+    "item_i2_starts": "ABOUT GE AEROSPACE. General Electric Com",
+    "anchors": [
+      "I-1",
+      "I-2",
+      "I-4",
+      "II-2",
+      "II-6"
+    ]
+  },
+  "INTC": {
+    "accession_no": "0000050863-26-000191",
+    "report_date": "2026-09-26",
+    "fiscal_year": 2026,
+    "fiscal_period": "Q3",
+    "source": "https://www.sec.gov/Archives/edgar/data/50863/000005086326000191/intc-20260926.htm",
+    "items": [
+      "I-1",
+      "I-2",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-5",
+      "II-6"
+    ],
+    "item_i2_method": "fallback",
+    "item_i2_min_chars": 50000,
+    "item_i2_starts": "Management's Discussion and Analysis\nOve",
+    "anchors": [
+      "I-1",
+      "I-3",
+      "I-4",
+      "II-1",
+      "II-1A",
+      "II-2",
+      "II-6"
+    ]
   }
 }

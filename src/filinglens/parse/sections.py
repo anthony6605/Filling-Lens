@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from itertools import pairwise
 
 ITEM_ORDER = [
     "1", "1A", "1B", "1C", "2", "3", "4", "5", "6", "7", "7A", "8",
@@ -125,6 +126,9 @@ _FALLBACKS: dict[str, tuple[re.Pattern[str], list[re.Pattern[str]]]] = {
 }
 
 
+_SIGNATURES_RE = re.compile(r"^signatures?$", re.I)
+
+
 def _line_offsets(text: str) -> list[tuple[int, str]]:
     out, pos = [], 0
     for line in text.split("\n"):
@@ -133,13 +137,33 @@ def _line_offsets(text: str) -> list[tuple[int, str]]:
     return out
 
 
-def _fallback(text: str, item: str, after: int) -> Section | None:
-    """Longest span from a title line to the next end marker (skips ToC-style stubs)."""
+def _is_stub(lines: list[tuple[int, str]], i: int) -> bool:
+    """A table-of-contents entry: the next three lines are short titles too."""
+    nxt = [line for _, line in lines[i + 1 : i + 4]]
+    return len(nxt) == 3 and all(len(line) < 60 for line in nxt)
+
+
+def _fallback(text: str, item: str, after: int, *, whole: bool = False) -> Section | None:
+    """Longest span from a title line to the next end marker (skips ToC-style stubs).
+
+    With `whole`, the search covers the whole text (used when the only "Item" heading is a
+    cross-reference index at the end, as in Intel's filings): table-of-contents entries are
+    not starts, and a span also ends at a ToC-style entry of its own title or at the real
+    start of another fallback item (Intel's MD&A is followed by its risk factors)."""
     start_re, end_res = _FALLBACKS[item]
     lines = _line_offsets(text)
-    short = [(p, line) for p, line in lines if p > after and len(line) < 120]
+    idx = [(i, p, line) for i, (p, line) in enumerate(lines) if p > after and len(line) < 120]
+    short = [(p, line) for _, p, line in idx]
     starts = [p for p, line in short if start_re.match(line)]
     ends = [p for p, line in short if any(r.match(line) for r in end_res)]
+    if whole:
+        starts = [p for i, p, line in idx if start_re.match(line) and not _is_stub(lines, i)]
+        ends += [p for i, p, line in idx if start_re.match(line) and _is_stub(lines, i)]
+        for other, (other_re, _) in _FALLBACKS.items():
+            if other != item:
+                ends += [p for i, p, line in idx if other_re.match(line) and not _is_stub(lines, i)]
+        ends += [p for p, line in short if _SIGNATURES_RE.match(line)]
+        ends.sort()
     if not starts:
         return None
     best: tuple[int, int] | None = None
@@ -156,6 +180,92 @@ def _fallback(text: str, item: str, after: int) -> Section | None:
     return Section(item, title.strip(), body, start, method="fallback")
 
 
+# Some filings (GE) label items only in a cross-reference index that gives page numbers,
+# e.g. "Item 7. | Management's Discussion ... | 7-22", with the range on the same line or the
+# next. Their text keeps the page footers ("22 2025 FORM 10-K", "2026 3Q FORM 10-Q 5").
+_XREF_RE = re.compile(r"^item\s*(\d{1,2}[abc]?)\.?\s*\|", re.I)
+_RANGE_RE = re.compile(r"(?:^|\|)\s*(?:pages?\s*)?(\d{1,3})(?:\s*[-\u2013]\s*(\d{1,3}))?\s*$", re.I)
+_FOOTER_RE = re.compile(
+    r"^(?:(\d{1,3})\s+\S.{0,30}FORM 10-[KQ]|\S.{0,30}FORM 10-[KQ]\s+(\d{1,3}))$"
+)
+_MIN_FOOTERS = 10
+
+
+def _page_spans(text: str) -> dict[int, tuple[int, int]]:
+    """Page number -> (start, end) offsets, from page footers that count up one at a time."""
+    footers: list[tuple[int, int, int]] = []  # (page, line start, line end)
+    for p, line in _line_offsets(text):
+        m = _FOOTER_RE.match(line.strip())
+        if m:
+            footers.append((int(m.group(1) or m.group(2)), p, p + len(line)))
+    spans: dict[int, tuple[int, int]] = {}
+    for (prev_page, _, prev_end), (page, start, _) in pairwise(footers):
+        if page == prev_page + 1 and page not in spans:
+            spans[page] = (prev_end, start)
+    return spans if len(spans) >= _MIN_FOOTERS else {}
+
+
+def _page_index(text: str, items: dict[str, str]) -> dict[str, Section]:
+    """Sections cut by page from a cross-reference index. `items` maps the index's item
+    number to the section key, e.g. {"7": "7"}, or for a 10-Q {"2": "I-2"}: a 10-Q's index
+    lists Part I first, so only the first entry of an item number is used."""
+    spans = _page_spans(text)
+    if not spans:
+        return {}
+    lines = _line_offsets(text)
+    out: dict[str, Section] = {}
+    for i, (_, line) in enumerate(lines):
+        m = _XREF_RE.match(line.strip())
+        if not m:
+            continue
+        number = m.group(1).upper()
+        key = items.get(number)
+        if key is None or key in out:
+            continue
+        rng = _RANGE_RE.search(line)
+        if rng is None and i + 1 < len(lines):
+            rng = _RANGE_RE.match(lines[i + 1][1].strip())
+        items = {k: v for k, v in items.items() if k != number}  # first entry only
+        if rng is None:
+            continue
+        first, last = int(rng.group(1)), int(rng.group(2) or rng.group(1))
+        if first not in spans or last not in spans or last < first:
+            continue
+        start, end = spans[first][0], spans[last][1]
+        title = line.split("|")[1].strip() if "|" in line else line.strip()
+        out[key] = Section(key, title, text[start:end].strip(), start, method="fallback")
+    return out
+
+
+def _fill_missing(
+    sections: dict[str, Section],
+    text: str,
+    wanted: dict[str, str],
+    min_chars: int,
+    index_items: dict[str, str],
+) -> list[str]:
+    """Fill the items of `wanted` (section key -> its _FALLBACKS title) that are shorter than
+    `min_chars`: by running title after the item's heading, then by page from a
+    cross-reference index, then by running title anywhere. Returns the keys replaced."""
+    replaced: list[str] = []
+    pages: dict[str, Section] | None = None
+    for key, like in wanted.items():
+        current = sections.get(key)
+        have = current.char_count if current else 0
+        if have >= min_chars:
+            continue
+        after = current.char_start if current else 0
+        found = _fallback(text, like, after)
+        if found is None or found.char_count < min_chars:
+            if pages is None:
+                pages = _page_index(text, index_items)
+            found = pages.get(key) or _fallback(text, like, 0, whole=True) or found
+        if found is not None and found.char_count > have:
+            sections[key] = Section(key, found.title, found.text, found.char_start, "fallback")
+            replaced.append(key)
+    return replaced
+
+
 def split_10k(text: str, *, min_chars: int = 2000) -> dict[str, Section]:
     """Return sections keyed by item ("1A", "7", ...)."""
     chain = _best_chain(_candidates(text), len(text))
@@ -164,13 +274,8 @@ def split_10k(text: str, *, min_chars: int = 2000) -> dict[str, Section]:
         end = chain[i + 1].start if i + 1 < len(chain) else len(text)
         body = text[c.body_start : end].strip()
         sections[c.item] = Section(c.item, c.title, body, c.body_start)
-    for item in _FALLBACKS:
-        current = sections.get(item)
-        if current is None or current.char_count < min_chars:
-            after = current.char_start if current else 0
-            fb = _fallback(text, item, after)
-            if fb is not None and fb.char_count > (current.char_count if current else 0):
-                sections[item] = fb
+    wanted = {item: item for item in _FALLBACKS}
+    _fill_missing(sections, text, wanted, min_chars, wanted)
     return sections
 
 
@@ -178,6 +283,7 @@ def split_10k(text: str, *, min_chars: int = 2000) -> dict[str, Section]:
 TEN_Q_ORDER = ["I-1", "I-2", "I-3", "I-4", "II-1", "II-1A", "II-2", "II-3", "II-4", "II-5", "II-6"]
 _Q_RANK = {item: i for i, item in enumerate(TEN_Q_ORDER)}
 _Q_FALLBACKS = {"I-2": "7", "II-1A": "1A"}  # same running titles as the 10-K items
+_Q_INDEX_ITEMS = {"2": "I-2", "1A": "II-1A"}  # item numbers in a 10-Q's page index
 
 
 def _q_labels(item: str) -> list[str]:
@@ -227,14 +333,8 @@ def split_10q(text: str, *, min_chars: int = 2000) -> dict[str, Section]:
     for i, c in enumerate(chain):
         end = chain[i + 1].start if i + 1 < len(chain) else len(text)
         sections[c.item] = Section(c.item, c.title, text[c.body_start : end].strip(), c.body_start)
-    for item, like in _Q_FALLBACKS.items():
-        current = sections.get(item)
-        if current is None or current.char_count < min_chars:
-            after = current.char_start if current else 0
-            fb = _fallback(text, like, after)
-            if fb is not None and fb.char_count > (current.char_count if current else 0):
-                sections[item] = Section(item, fb.title, fb.text, fb.char_start, "fallback")
-                _cut_out(sections, item, text)
+    for item in _fill_missing(sections, text, _Q_FALLBACKS, min_chars, _Q_INDEX_ITEMS):
+        _cut_out(sections, item, text)
     return sections
 
 

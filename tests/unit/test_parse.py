@@ -111,6 +111,12 @@ def test_real_10k_split(ticker):
     assert s["7"].method == exp["item_7_method"]
     assert s["7"].char_count >= exp["item_7_min_chars"]
     assert bool(find_item_anchors(raw)) == exp["has_anchors"]
+    if exp.get("index_only"):
+        # items labelled only in a cross-reference index (GE, Intel): the two required
+        # sections are found by page or by running title, and don't overlap
+        a, b = sorted((s["1A"], s["7"]), key=lambda x: x.char_start)
+        assert a.char_start + len(a.text) <= b.char_start
+        return
     # no section starts inside the table of contents
     assert all(sec.char_count > 0 or item in {"1B", "6", "9", "9C"} for item, sec in s.items())
 
@@ -192,3 +198,81 @@ def test_page_footers_and_bare_item_headers_removed():
     doc = "\n".join(["Apple Inc. | 2026 Form 10-K | 7", "Item 1A", "Real text."] * 6)
     noise = repeated_noise_lines(doc)
     assert clean_text(doc, noise).split("\n") == ["Real text."] * 6
+
+
+def _paged(pages: dict[int, str], form: str = "10-K") -> str:
+    """A filing laid out like GE's: page footers, a page-numbered cross-reference index."""
+    out = []
+    for n in range(1, 13):
+        out.append(pages.get(n, f"Filler text for page {n}. " * 20))
+        out.append(f"{n} 2025 FORM {form}" if n % 2 == 0 else f"2025 FORM {form} {n}")
+    return "\n".join(out)
+
+
+def test_page_index_10k():
+    risk = "RISK FACTORS. The following discussion of risks. " + "Risk text. " * 300
+    mdna = "MANAGEMENT'S DISCUSSION AND ANALYSIS (MD&A). " + "Results text. " * 300
+    index = "\n".join([
+        "Form 10-K Cross Reference Index",
+        "Item 1A. | Risk Factors | 7-8",
+        "Item 1B. | Unresolved Staff Comments | Not applicable",
+        "Item 7. | Management's Discussion and Analysis | 3-5",
+        "Item 8. | Financial Statements | 9-11",
+    ])  # fmt: skip
+    text = _paged({3: mdna, 7: risk, 12: index})
+    s = split_10k(text)
+    assert s["1A"].method == "fallback" and s["1A"].text.startswith("RISK FACTORS.")
+    assert "Results text" not in s["1A"].text and "page 9." not in s["1A"].text
+    assert s["7"].text.startswith("MANAGEMENT'S DISCUSSION") and "page 5." in s["7"].text
+    assert "page 6." not in s["7"].text
+
+
+def test_page_index_10q_uses_part_i():
+    mdna = "ABOUT THE COMPANY. " + "Quarter text. " * 300
+    index = "\n".join([
+        "Part I - FINANCIAL INFORMATION",
+        "Item 1. | Financial Statements",
+        "8-11",
+        "Item 2. | Management's Discussion and Analysis",
+        "3-6",
+        "Part II - OTHER INFORMATION",
+        "Item 1. | Legal Proceedings | 10",
+        "Item 2. | Unregistered Sales of Equity Securities | 11",
+    ])  # fmt: skip
+    s = split_10q(_paged({3: mdna, 12: index}, "10-Q"))
+    assert s["I-2"].text.startswith("ABOUT THE COMPANY.") and "page 6." in s["I-2"].text
+    assert "page 7." not in s["I-2"].text
+
+
+def test_fallback_searches_before_a_trailing_index():
+    """Intel: the only "Item" headings are a cross-reference index at the end, after the
+    real sections; the table of contents at the start is skipped."""
+    text = "\n".join([
+        "Contents",
+        "Management's Discussion and Analysis",
+        "Operating Segment Results",
+        "Liquidity and Capital Resources",
+        "Risk Factors",
+        "Other Key Information",
+        "Financial Statements",
+        "Executive Officers",
+        "Management's Discussion and Analysis",
+        "Overview",
+        "Our MD&A begins with an overview. " + "Results text. " * 300,
+        "Risk Factors",
+        "The following summarizes the material risks. " + "Risk text. " * 300,
+        "Risk Factors",
+        "Other Key Information",
+        "Information About Our Executive Officers",
+        "Market for Our Common Stock",
+        "Officers text. " * 100,
+        "Form 10-K Cross-Reference Index",
+        "Item 1A. | Risk Factors",
+        "Item 7. | Management's Discussion and Analysis of Financial Condition",
+        "Item 8. | Financial Statements and Supplementary Data",
+    ])  # fmt: skip
+    s = split_10k(text)
+    assert s["7"].text.startswith("Management's Discussion and Analysis\nOverview")
+    assert "Risk text" not in s["7"].text
+    assert s["1A"].text.startswith("Risk Factors\nThe following summarizes")
+    assert "Officers text" not in s["1A"].text
