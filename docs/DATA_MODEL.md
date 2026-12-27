@@ -9,7 +9,7 @@ One PostgreSQL 16 database with pgvector. Schemas:
 | `audit` | pipeline / dbt | Write-Audit-Publish staging: `filing_sections`, `chunks`, `risk_extractions`, `risk_factors`, `change_reports` (pipeline), and every dbt model while it is built and tested |
 | `gold` | dbt | `fct_financials`, `fct_financials_annual`, `metricflow_time_spine` (phase 2); `fct_risk_profile`, `mart_filing_changes` (phase 3); `mart_company_snapshot` (phase 4) |
 | `ref` | dbt / pipeline | `company_snapshot` + `company` view (SCD2, dbt), `concept_map` (dbt seed), `fiscal_calendar` (pipeline) |
-| `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `alerts` (phase 4), `pipeline_runs`, `rate_limits`, `schema_migrations` |
+| `ops` | migrations | `llm_calls`, `llm_cache`, `answers`, `feedback`, `alerts` (phase 4), `llm_batches`, `llm_batch_requests` (phase 5), `pipeline_runs`, `rate_limits`, `schema_migrations` |
 
 Raw files live in object storage, not in Postgres:
 - `bronze/filings/<cik>/<accession>/<primary_document>`
@@ -33,6 +33,8 @@ Raw files live in object storage, not in Postgres:
 | `gold.mart_company_snapshot` | `ticker` | one row per company (current CIK), tested unique |
 | `ops.alerts` | `accession_no` | UNIQUE: never two alerts for one filing |
 | `ops.feedback` | `feedback_id` | many per answer; `answer_id` must exist in `ops.answers` |
+| `ops.llm_batches` | `batch_id` (Anthropic's id) | one row per Message Batch |
+| `ops.llm_batch_requests` | (`batch_id`, `request_hash`) | the requests of a batch; children cascade |
 
 ## Fiscal periods (phase 2)
 
@@ -93,6 +95,22 @@ per company and year by category, with new/removed/rewritten counts. The semanti
   matched 8-K `items`, the email `subject` and `body` as sent, `recipients`, `channel`
   (`smtp` or `log`), `status` (`pending` → `sent`, or `failed` with `error` and `attempts`).
 - `ops.feedback`: thumbs up/down (`rating` +1/-1) and an optional comment per `/ask` answer.
+
+## 10-Qs and batches (phase 5)
+
+- 10-Q sections are keyed by part and item: `I-1` (financial statements), `I-2` (MD&A),
+  `I-3`, `I-4`, `II-1`, `II-1A` (risk factors), ... `II-6`. 10-K items keep their plain keys
+  (`1A`, `7`). Chunks of a 10-Q carry `fiscal_period` `Q1`-`Q3` (10-K chunks: `FY`), so a
+  search can pick one quarter. 10-Qs have no `risk_extractions` / `risk_factors` (D-040).
+- `section.method` is `heading`, or `fallback` for a section found by running title or by page
+  from a cross-reference index (D-050).
+- `ops.llm_batches`: one row per Message Batch: `task`, `n_requests`, `status`
+  (`in_progress` → `ended` → `collected`, or `canceled`), `succeeded`, `failed`, `cost_usd`
+  (at the batch price), submit/end/collect times.
+- `ops.llm_batch_requests`: each request's `request_hash` (its `custom_id`, and the key it is
+  cached under in `ops.llm_cache`), `task`, `prompt_version`, `model` and `accession_no`, so
+  `filinglens batch collect` can store results after a restart.
+- `ops.llm_calls.batch_id`: set on calls answered by a batch (D-042).
 
 ## Companies and CIKs
 
