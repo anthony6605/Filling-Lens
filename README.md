@@ -112,7 +112,7 @@ Ports are set in `.env`. `make help` lists all commands.
 Python 3.12 · uv · ruff · pytest · Airflow 3.4 · PostgreSQL 16 + pgvector · RustFS (S3 API) ·
 dbt-core 1.12 + dbt-postgres + MetricFlow · sentence-transformers `bge-small-en-v1.5` ·
 Claude API: `claude-haiku-5-5` for routing and extraction, `claude-sonnet-5-6` for answers ·
-FastAPI · Streamlit · GitHub Actions.
+FastAPI · Streamlit · GitHub Actions · Terraform 1.17 + AWS provider 6.75 (phase 6).
 
 ## Repository layout
 
@@ -128,6 +128,7 @@ app/           api.py (FastAPI), dashboard.py (Streamlit)
 evals/         question set, eval runner, CI corpus loader, baseline, reports
 tests/         unit/ and integration/
 docker/        Dockerfiles and Postgres init
+infra/         Terraform for AWS, server boot and deploy scripts (phase 6)
 docs/          DECISIONS.md, DATA_MODEL.md
 ```
 
@@ -141,7 +142,7 @@ docs/          DECISIONS.md, DATA_MODEL.md
 | 3 | 3 years of 10-Ks, risk extraction, change detector, Write-Audit-Publish | **done** |
 | 4 | Dashboard, alerts, full API, feedback | **done** |
 | 5 | 40+ evals, CI eval gate, 50 companies, 10-Qs, Batch API, cost and latency report | **done** |
-| 6 | Optional: Terraform on AWS | |
+| 6 | Optional: Terraform on AWS (one server, S3, SSM, budget alarm) | **code done, not applied** |
 
 ## Phase 0: what was tested
 
@@ -671,3 +672,113 @@ runs $0.25); total so far $2.94, from `ops.llm_calls`.
   about $0.75).
 - The nightly eval DAG has only run with a $0 cap (no Claude calls); it is paused until turned on.
 - 10-Q risk factors (Part II, Item 1A) are searchable but not extracted or compared.
+
+## Phase 6: how it works
+
+FilingLens on one AWS server, built by Terraform in `infra/` (D-053). Nothing here has been
+applied yet: it needs the owner's AWS account (see "Running it" below).
+
+| Piece | What it is |
+|---|---|
+| Server | EC2 `t4g.large` (Graviton arm64, 2 vCPU, 8 GB, 4 GB swap), Ubuntu 24.04, 60 GB encrypted gp3 disk, IMDSv2 only |
+| Stack | the same `docker-compose.yml`, plus `docker-compose.aws.yml`: S3 instead of RustFS, ports on 127.0.0.1, eval reports in `/opt/filinglens/data` |
+| Storage | S3 bucket `filinglens-<account>-<region>`: filings, SEC cache, releases, seed, backups; private, versioned, SSE-S3 |
+| Access | IAM role for the bucket and `/filinglens/*` parameters; Session Manager for shell and port forwarding; no inbound port, no SSH key |
+| Secrets | SSM Parameter Store SecureStrings, copied from `.env` by `make cloud-secrets`; never in Terraform state |
+| Cost alarm | AWS Budgets, $60/month: emails at 50% and 100% of actual cost and at 100% forecast |
+| Backups | `pg_dump` to `s3://…/backups/` at 05:15 UTC, kept 14 days |
+
+**Deploys.** The repo is private, so the server never clones it: `make cloud-deploy` uploads
+`git archive HEAD` (committed files only) to S3 and runs `/usr/local/bin/filinglens-deploy` on
+the server through SSM Run Command. The deploy script writes the server's `.env` from SSM,
+starts Postgres, restores the seed dump if the database is empty, builds the images and starts
+the stack, then waits for the API to be healthy. Uncommitted changes are not deployed.
+
+**Estimated cost** (on-demand, us-east-1, December 2026 prices):
+
+| Item | Running all month | Stopped |
+|---|---|---|
+| EC2 `t4g.large` ($0.0672/h) | $49.06 | $0 |
+| EBS 60 GB gp3 | $4.80 | $4.80 |
+| Public IPv4 address ($0.005/h) | $3.65 | $0 (released while stopped) |
+| S3 (about 2 GB with backups), SSM, Session Manager, Budgets | under $0.20 | under $0.20 |
+| **Total** | **about $58** | **about $5** |
+
+Claude API costs are separate and unchanged: the server uses the same `LLM_MONTHLY_BUDGET_USD`
+cap. Data transfer out is small (answers and dashboards through the tunnel).
+
+### Running it
+
+You need an AWS account, credentials on your machine (`aws configure`), Terraform 1.17, and
+the AWS CLI with its Session Manager plugin.
+
+```bash
+cp infra/terraform.tfvars.example infra/terraform.tfvars   # set alert_email (budget alerts)
+make cloud-init && make cloud-plan     # free: shows what would be created
+make cloud-apply                       # creates the resources: about $58/month while running
+make cloud-secrets                     # .env secrets -> SSM SecureStrings
+make cloud-seed                        # with the local stack up: filings, SEC cache, DB dump -> S3 (1.6 GB)
+make cloud-deploy                      # upload HEAD and deploy (the first one builds about 14 GB of images)
+make cloud-tunnel p=8502               # then open http://localhost:8502 (api 8020, airflow 8082)
+make cloud-stop                        # stop paying for compute; make cloud-start to resume
+```
+
+AWS sends an email to confirm the budget alert subscription: accept it. `make cloud-shell`
+opens a shell on the server; the boot log is `/var/log/cloud-init-output.log`, the deploy
+output is returned by `make cloud-deploy`. Airflow's DAGs start paused, as locally: unpause
+them in the Airflow UI through the tunnel. `make cloud-destroy` deletes everything except
+the bucket (set `force_destroy_bucket = true` to delete it too).
+
+**Restore a backup** (on the server, `make cloud-shell`, then `sudo -i`):
+
+```bash
+source /etc/filinglens.conf && cd /opt/filinglens/app
+aws s3 ls "s3://$FILINGLENS_BUCKET/backups/"
+aws s3 cp "s3://$FILINGLENS_BUCKET/backups/filinglens-<date>.dump" /opt/filinglens/data/restore.dump
+c="docker compose -f docker-compose.yml -f docker-compose.aws.yml"
+$c stop api ui airflow-apiserver airflow-scheduler airflow-dag-processor
+$c exec -T postgres pg_restore -U filinglens -d filinglens --clean --if-exists --no-owner \
+  < /opt/filinglens/data/restore.dump
+$c up -d
+```
+
+A seed restore that failed halfway (the deploy output says so) leaves a partial database; drop
+and recreate it before deploying again: `$c exec postgres dropdb -U filinglens filinglens`, then
+`$c exec postgres createdb -U filinglens filinglens` and `make cloud-deploy`.
+
+## Phase 6: what was tested
+
+**Tested (no AWS account was used: nothing was applied or created)**
+- `terraform fmt`, `init -backend=false` and `validate` (Terraform 1.17.3, AWS provider 6.75.0;
+  the lock file holds checksums for linux amd64/arm64 and macOS arm64); tflint 0.66.0 with the
+  AWS ruleset 0.50.0: no findings. checkov 3.4.17: 35 passed, 0 failed, 6 skipped with reasons.
+- shellcheck 0.11.0 on `deploy.sh`, `backup.sh`, `user_data` as Terraform renders it, and the
+  deploy wrapper it writes: clean. `make infra-check` runs all of these in containers, and a new
+  CI job (`infra`) runs it on every push.
+- `docker compose config` on the merged files: RustFS dropped, every port on 127.0.0.1, S3
+  endpoint and keys empty in all seven app and Airflow services, `init` no longer waits for
+  RustFS.
+- `deploy.sh` run in an Ubuntu 24.04 container with stand-ins for `aws`, `docker` and `curl`:
+  passwords generated once and kept on the second run; `.env` written with mode 600, values with
+  spaces quoted, a missing SEC parameter reported; the seed restored only when the database is
+  empty and a dump exists; a secret with a single quote stops the deploy and leaves the old
+  `.env`; after a rollback the live release is kept along with the two newest.
+- The seed restore, rehearsed locally: `pg_dump -Fc` of the 50-company database (141 MB, 17 s)
+  restored into an empty database with `--no-owner --exit-on-error` (29 s); all 35 tables have
+  the same row counts (853,465 rows), and migrations then find nothing pending.
+- 20 new unit tests (moto for S3 and SSM): secrets written as SecureStrings, empty ones skipped,
+  overwritten on re-run, refused without the required ones or with a value the server can't
+  quote (the value is never shown); the bucket mirror keeps content type and `fetched-at`
+  metadata, copies only new or changed objects and skips the rest on a re-run; the release
+  archive holds committed files only, keeps the execute bit, and `releases/current` follows the
+  latest upload; Run Command polling (not-yet-visible invocation, success, failure, timeout);
+  the S3 client with empty settings uses boto3's default credentials and real S3; CLI arguments.
+
+**Not tested yet**
+- Anything on AWS: `terraform apply`, the first boot (Docker and AWS CLI install), the image
+  build on Graviton, the instance role from inside containers, SSM Run Command and port
+  forwarding, the budget emails, the nightly backup cron. These need the owner's account and
+  start the costs above.
+- Memory under load on 8 GB: measured locally at about 1.8 GB idle; a full re-embedding or a
+  `dbt build` alongside the dashboard has not been measured on the server.
+- OpenLineage (optional in the plan) was not added (D-053).
