@@ -70,7 +70,9 @@ def company_label(t: str) -> str:
     return f"{t} · {by_ticker[t]['name']}"
 
 
-ask_tab, company_tab, changes_tab = st.tabs(["Ask", "Company", "What changed"])
+ask_tab, company_tab, changes_tab, lineage_tab = st.tabs(
+    ["Ask", "Company", "What changed", "Lineage"]
+)
 
 
 # =============================================================================== Ask
@@ -550,3 +552,52 @@ with changes_tab:
                         hide_index=True,
                         width="stretch",
                     )
+
+STATE_LABELS = {"COMPLETE": "succeeded", "FAIL": "failed", "ABORT": "stopped", "START": "running",
+                "RUNNING": "running"}  # fmt: skip
+
+with lineage_tab:
+    st.caption(
+        "What each pipeline task reads and writes, from the OpenLineage events Airflow sent in "
+        "the last 30 days. Tasks appear once they have run."
+    )
+    try:
+        graph = get("/lineage")
+    except Exception as e:
+        show_error(e)
+        graph = None
+    if graph is not None and not graph["jobs"]:
+        st.info("No lineage yet: run a DAG in Airflow and its tasks appear here.")
+    elif graph is not None:
+        labels_by_id = {d["id"]: f"{d['label']} ({d['kind']})" for d in graph["datasets"]}
+        ids = sorted(labels_by_id, key=labels_by_id.get)
+        pick = st.selectbox(
+            "Show what feeds and reads one dataset",
+            [None, *ids],
+            format_func=lambda i: "All datasets" if i is None else labels_by_id[i],
+            key="lineage-dataset",
+        )
+        try:
+            dot = get("/lineage", format="dot", dataset=pick)["dot"]
+            st.graphviz_chart(dot, width="stretch")
+        except Exception as e:
+            show_error(e)
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Task": j["name"],
+                        "Latest run": STATE_LABELS.get(j["state"], j["state"].lower()),
+                        "Last event": j["last_event_at"],
+                        "Last success": j["last_success_at"],
+                        "Runs (30 days)": j["runs"],
+                        "Reads": len(j["inputs"]),
+                        "Writes": len(j["outputs"]),
+                    }
+                    for j in graph["jobs"]
+                    if pick is None or pick in j["inputs"] + j["outputs"]
+                ]
+            ),
+            hide_index=True,
+            width="stretch",
+        )

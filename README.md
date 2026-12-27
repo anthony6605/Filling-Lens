@@ -112,7 +112,8 @@ Ports are set in `.env`. `make help` lists all commands.
 Python 3.12 · uv · ruff · pytest · Airflow 3.4 · PostgreSQL 16 + pgvector · RustFS (S3 API) ·
 dbt-core 1.12 + dbt-postgres + MetricFlow · sentence-transformers `bge-small-en-v1.5` ·
 Claude API: `claude-haiku-5-5` for routing and extraction, `claude-sonnet-5-6` for answers ·
-FastAPI · Streamlit · GitHub Actions · Terraform 1.17 + AWS provider 6.75 (phase 6).
+FastAPI · Streamlit · GitHub Actions · Terraform 1.17 + AWS provider 6.75 · OpenLineage
+(Airflow provider 2.21.2) (phase 6).
 
 ## Repository layout
 
@@ -142,7 +143,7 @@ docs/          DECISIONS.md, DATA_MODEL.md
 | 3 | 3 years of 10-Ks, risk extraction, change detector, Write-Audit-Publish | **done** |
 | 4 | Dashboard, alerts, full API, feedback | **done** |
 | 5 | 40+ evals, CI eval gate, 50 companies, 10-Qs, Batch API, cost and latency report | **done** |
-| 6 | Optional: Terraform on AWS (one server, S3, SSM, budget alarm) | **code done, not applied** |
+| 6 | Optional: Terraform on AWS (one server, S3, SSM, budget alarm); lineage with OpenLineage | **done** (AWS code not applied) |
 
 ## Phase 0: what was tested
 
@@ -774,11 +775,55 @@ and recreate it before deploying again: `$c exec postgres dropdb -U filinglens f
   latest upload; Run Command polling (not-yet-visible invocation, success, failure, timeout);
   the S3 client with empty settings uses boto3's default credentials and real S3; CLI arguments.
 
+### Lineage with OpenLineage (D-054)
+
+Airflow's OpenLineage provider sends an event when each task starts and ends to the FilingLens
+API (`POST /api/v1/lineage`, with `LINEAGE_API_KEY`), which stores it in `ops.lineage_events`.
+Each task declares the tables, bucket prefixes and SEC APIs it reads and writes in
+`dags/lineage_datasets.py`, so every event names its real inputs and outputs. The dashboard's
+**Lineage** tab draws datasets → task → datasets for the last 30 days, each task colored by
+its latest run (green succeeded, red failed, yellow running), and narrows the graph to what
+feeds and reads one table. `GET /lineage?format=dot&dataset=<id>` returns the same graph.
+
+| Task | Reads | Writes |
+|---|---|---|
+| `edgar_poll.list_new_filings` | SEC submissions | `silver.companies`, `bronze.filing_manifest`, `cache/sec` |
+| `filings_download.download` | `bronze.filing_manifest`, SEC Archives | `bronze/filings`, `bronze.filing_manifest`, `cache/sec` |
+| `filings_process.stage` | `bronze/filings`, `bronze.filing_manifest`, `silver.companies`, `ref.fiscal_calendar` | `audit.filing_sections`, `audit.chunks` |
+| `filings_process.extract_risks` | `audit.filing_sections`, `audit.chunks` | `audit.risk_extractions`, `audit.risk_factors` |
+| `filings_process.audit_publish` | the four `audit` tables | `silver.filing_sections`, `silver.chunks`, `silver.risk_factors` |
+| `xbrl_refresh.load_facts` | SEC company facts | `bronze/xbrl`, `silver.financial_facts`, `ref.fiscal_calendar` |
+| `filing_changes.detect` | silver sections and risks, `gold.fct_financials` | `silver.filing_changes`, `section_changes`, `risk_changes`, `number_moves` |
+| `filing_changes.explain` | the change tables | `audit.change_reports`, `silver.change_reports` |
+| `dbt_wap.build_audit_publish` | the 10 dbt sources | the 9 gold and ref relations |
+| `alerts.send` | `bronze.filing_manifest`, `gold.mart_filing_changes` | `ops.alerts` |
+
+To send the events to another OpenLineage backend instead, change
+`AIRFLOW__OPENLINEAGE__TRANSPORT` in `docker-compose.yml`; `OPENLINEAGE_DISABLED=true` turns
+emission off.
+
+**Tested (lineage)**
+- A probe DAG with the real provider (console transport): an `@task.external_python` task's
+  declared datasets arrive as inputs and outputs, and its Asset outlet still records its event.
+- On the running stack: `alerts`, `dbt_wap` and `filinglens_healthcheck` run through Airflow
+  with the HTTP transport; 9 events stored (1.5-3 KB each), `alerts.send` 3 inputs → 1
+  output, `dbt_wap` 10 → 9; the graph has 20 datasets and 23 edges; a POST without the key is
+  refused (401). No DAG import errors.
+- 33 new tests (401 in total, all passing; ruff clean): event checks on a real provider event (and 8 malformed variants), the API
+  receiver (key missing, wrong or not configured, bad JSON, over 1 MB), the graph (upstream
+  and downstream of a dataset, states, DOT escaping), storage in Postgres (resends ignored,
+  pruning, graph from START/COMPLETE/FAIL runs), the dashboard tab on recorded responses, and
+  a check of every DAG file: each task declares its own datasets, every table exists in the
+  migrations or the dbt project, and the dbt lists match `transform/`.
+
 **Not tested yet**
+- Lineage of the ingest, XBRL and change DAGs on the running stack: they were not run (they
+  call the SEC and, for new filings, Claude); their declarations are checked by the tests
+  only. Runs started by the scheduler (not `airflow dags test`) use the same listener and
+  were not observed separately.
 - Anything on AWS: `terraform apply`, the first boot (Docker and AWS CLI install), the image
   build on Graviton, the instance role from inside containers, SSM Run Command and port
   forwarding, the budget emails, the nightly backup cron. These need the owner's account and
   start the costs above.
 - Memory under load on 8 GB: measured locally at about 1.8 GB idle; a full re-embedding or a
   `dbt build` alongside the dashboard has not been measured on the server.
-- OpenLineage (optional in the plan) was not added (D-053).

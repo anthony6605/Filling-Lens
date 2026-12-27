@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     s3_bucket: str = "filinglens"
     s3_region: str = "us-east-1"
 
+    # Lineage (D-054): Airflow's OpenLineage events are accepted only with this key.
+    lineage_api_key: SecretStr | None = None
+    lineage_retention_days: int = Field(default=30, ge=1)
+
     # Alerts
     smtp_host: str = ""
     smtp_port: int = 587
@@ -56,7 +60,12 @@ class Settings(BaseSettings):
     alert_email_to: str = ""
 
     @field_validator(
-        "anthropic_api_key", "s3_endpoint_url", "s3_access_key", "s3_secret_key", mode="before"
+        "anthropic_api_key",
+        "s3_endpoint_url",
+        "s3_access_key",
+        "s3_secret_key",
+        "lineage_api_key",
+        mode="before",
     )
     @classmethod
     def _empty_key_is_none(cls, v: Any) -> Any:
