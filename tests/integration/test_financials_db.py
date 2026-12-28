@@ -173,6 +173,21 @@ def test_both_route_answer_cites_facts(built):
     assert logged["guard_passed"] and "f:MSFT:operating_margin:FY2024" in logged["fact_refs"]
 
 
+def test_a_number_only_in_the_question_is_not_verified(built):
+    pg_url, _ = built
+    reply = "Yes: operating margin was 46.8% in FY2026 [f:MSFT:operating_margin:FY2026], above 40%."
+    sdk = FakeSdk([route_reply("numbers", ["MSFT"], metrics=["operating_margin"]), reply, reply])
+    settings = Settings(_env_file=None, database_url=pg_url, llm_monthly_budget_usd=5)
+    llm = LlmClient(settings, load_llm_config(REPO_ROOT / "config"), sdk=sdk, database_url=pg_url)
+    with psycopg.connect(pg_url, autocommit=True, row_factory=dict_row) as conn:
+        conn.execute("TRUNCATE ops.llm_cache")
+        r = answer_question(
+            conn, llm, HashEmbedder(), "Was Microsoft's operating margin above 40% in FY2026?"
+        )
+    assert not r.verified
+    assert r.guard_errors == ['The number "40" does not appear in f:MSFT:operating_margin:FY2026.']
+
+
 def test_out_of_scope_makes_no_answer_call(built):
     pg_url, _ = built
     sdk = FakeSdk([route_reply("out_of_scope", ["AAPL"])])

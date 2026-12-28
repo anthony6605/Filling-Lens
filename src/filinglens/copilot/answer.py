@@ -300,7 +300,7 @@ def answer_question(
                 guard = GuardResult(passed=False, errors=["model refused"])
                 break
             result.answer = r.text.strip()
-            guard = check_answer(result.answer, context, question, fact_map, changes.sources)
+            guard = check_answer(result.answer, context, fact_map, changes.sources)
             if guard.passed or attempt == 1:
                 break
             messages = [
