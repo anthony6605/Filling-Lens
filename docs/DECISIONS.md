@@ -503,8 +503,9 @@ inbound ports, a budget with three alerts) with these choices:
   under `/filinglens/`; the server reads them at each deploy into its own `.env` (mode 600).
   Terraform never sees them, so they are not in its state. Postgres and Airflow passwords and
   the Fernet key are generated on the server and never leave it.
-- **Releases through S3.** The repo is private, so the server cannot clone it (RiskCoin's server
-  clones a public repo). `make cloud-deploy` uploads `git archive HEAD` (committed files only:
+- **Releases through S3.** The repo was private when this was written, so the server could not
+  clone it (RiskCoin's server clones a public repo). It is public now; releases still go through
+  S3, so the server deploys exactly the local commit, pushed or not, and needs no GitHub access. `make cloud-deploy` uploads `git archive HEAD` (committed files only:
   no `.env`, no data) to `releases/<sha>.tar.gz`, points `releases/current` at it, and runs the
   server's deploy script through SSM Run Command. The server keeps the live release and the
   two newest.
@@ -562,3 +563,31 @@ The plan's optional "lineage with OpenLineage", replacing the "not done" note in
   published relations as outputs; model-to-model lineage stays in dbt's own docs. No column
   lineage. If the API is down, Airflow logs the failed emit and the task still runs.
   `OPENLINEAGE_DISABLED=true` turns emission off.
+
+## D-055: The guard checks each sentence, units and metrics, and ignores the question
+Four kinds of answer were marked verified that should not have been (tests in
+`tests/unit/test_guard.py`, history in `docs/TESTING.md`):
+- **Every factual sentence carries its own citation.** Before, one citation anywhere was
+  enough. Exempt: headings, bold labels, lines ending in a colon, and sentences about what the
+  sources do not say (a source word such as "excerpts", "XBRL data" or "filings provided" plus
+  a negation). A list item takes the citation of the line that introduces it ("…driven by
+  [c:4]:"), down to the next line at the intro's level. Sentences end at `.`, `!` or `?` before
+  a capital, except after an initial or a listed abbreviation (U.S., Inc., Bros., …).
+- **Units must match in text.** A number in a cited excerpt now supports an answer only with
+  the same unit: percent, points, dollars or a plain count. Rounding to the written precision
+  is allowed both ways (46.9% may be written 47%, not 46%), dollar tables "in millions" may be
+  written in millions or billions, and a table cell with no unit of its own (the parser writes
+  `57 | %` and puts `%` only in a table's first row) matches any unit. Before, the digits only
+  had to appear, so "46%" matched "46 stores", and "46%" matched "46.9%".
+- **The metric named must be the fact's.** The metric name closest to a number ("net margin",
+  "operating income as a percentage of net sales", or just "margin") must fit the cited fact's
+  metric, read from its id. Names the guard does not know constrain nothing; "net interest
+  margin", "cost of sales" and "operating expenses" match no fact.
+- **The question is not a source.** `check_answer` no longer takes it, so a number the user
+  typed has to come from SQL or an excerpt like any other.
+- **Measured cost of the stricter rule**: replaying the cached e2e eval, 17 of the 38 answers
+  that passed now fail, all on the per-sentence citation rule; each would make one retry call
+  (about $0.012) and, if the retry still fails, be returned marked unverified. Two of 60
+  what-changed reports fail the same way (a new report that fails twice is not published;
+  the 60 already published stay). The prompt was
+  not changed, and the live eval was not rerun.
